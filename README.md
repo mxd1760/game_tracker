@@ -1,0 +1,30 @@
+# Game Tracker Plans
+
+- this game tracker project is about listing games and then highilightin information that would make me pick one or another to play like 
+    - achievement information, 
+    - personal rating, 
+    - commitments or shows of interest from me or friends,
+    - playtime
+    - more individual statistics
+    - combinations of other fields
+- what should a 'game' be represented as
+    - title
+    - platform
+    - launch command?
+    - personal rating
+    - time played
+    - tags for other metadata
+- what actions should a user be able to take
+    - add game
+    - edit game details/tags
+    - play game
+    - set game prioritization criteria
+    - quickly list game priority based on given criteria
+    - sync data to services like steam (so users don't have to manually update all their games)
+- what tools should be used to build this project
+    - rust
+    - egui
+    - sqlite
+- what should wait for a version two
+    - network connectivity (to chat with or compare games of friends)
+    - plugins for adding specific tools either for indivisual games or custom behaviors
