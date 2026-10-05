@@ -1,21 +1,64 @@
 use eframe::egui;
+use rusqlite::Connection;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions::default();
 
+    let db = Connection::open("games.db").unwrap();
+
     eframe::run_native(
         "Game Tracker", 
         options, 
-        Box::new(|_cc| Ok(Box::new(GameTrackerApp::default()))))
+        Box::new(|_cc| Ok(Box::new(GameTrackerApp::with_db(db)))))
 }
 
 
-#[derive(Default)]
+// #[derive(Default)]
 struct GameTrackerApp{
     // game list
     game_list:Vec<GameListing>,
     // filter expression
-    ui_info:UIInfo
+    ui_info:UIInfo,
+    db:Connection
+}
+
+impl GameTrackerApp{
+    fn with_db(db:Connection)->Self{
+        db.execute( // TODO add more fields
+            "CREATE TABLE IF NOT EXISTS games (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            platform TEXT NOT NULL
+            )",
+            [], 
+        ).unwrap();
+
+        let game_list = Self::get_games(&db).unwrap();
+
+        Self { game_list , ui_info: UIInfo::default(), db }
+    }
+
+    fn get_games(db:&Connection)->rusqlite::Result<Vec<GameListing>>{
+        let mut statement = db.prepare(
+            "SELECT title, platform FROM games"
+        )?;
+
+        let games = statement.query_map([], |row| {
+            Ok(GameListing {
+                title: row.get(0)?,
+                platform: row.get(1)?,
+                ..Default::default() // TODO extract more fields
+            })
+        })?;
+        games.collect()
+    }
+
+    fn save_all_games(&self) -> rusqlite::Result<()>{
+        for game in &self.game_list{
+            game.add_to_db(&self.db)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -47,6 +90,11 @@ impl GameListing{
         ui.label(format!("{}",self.time_played));
         ui.end_row();
     }
+
+    fn add_to_db(&self,db:&Connection) -> rusqlite::Result<()>{
+        db.execute("INSERT INTO games (title, platform) VALUES (?1, ?2)", (self.title.clone(), self.platform.clone()))?;
+        Ok(())
+    }
 }
 
 const PLATFORM_OPTIONS:[&'static str; 5]  = [
@@ -64,6 +112,7 @@ impl eframe::App for GameTrackerApp{
             input_field_select(ui,"Platform",&PLATFORM_OPTIONS,&mut self.ui_info.platform_text);
             if ui.button("Add Game").clicked() && self.ui_info.title_text.len()>0 && self.ui_info.platform_text.len()>0 {
                 let game = GameListing::from_title_and_platform(self.ui_info.title_text.clone(), self.ui_info.platform_text.clone());
+                game.add_to_db(&self.db).unwrap();
                 self.game_list.push(game);
                 self.ui_info.title_text = "".into();
                 self.ui_info.platform_text = "".into();
