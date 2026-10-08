@@ -1,6 +1,6 @@
 # Game Tracker Plans
 
-- this game tracker project is about listing games and then highilightin information that would make me pick one or another to play like 
+- this game tracker project is about listing games and then highlighting information that would make me pick one or another to play like 
     - achievement information, 
     - personal rating, 
     - commitments or shows of interest from me or friends,
@@ -27,4 +27,4 @@
     - sqlite
 - what should wait for a version two
     - network connectivity (to chat with or compare games of friends)
-    - plugins for adding specific tools either for indivisual games or custom behaviors
+    - plugins for adding specific tools either for individual games or custom behaviors
