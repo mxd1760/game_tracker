@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use eframe::egui;
 use rusqlite::Connection;
 
@@ -15,11 +17,17 @@ fn main() -> eframe::Result {
 
 // #[derive(Default)]
 struct GameTrackerApp{
-    // game list
-    game_list:Vec<GameListing>,
+    // all games loaded
+    games: HashMap<GameId,GameListing>,
+    // sorted/filtered game list
+    game_list:Vec<GameId>,
+    filter_expression:String,
     // filter expression
     ui_info:UIInfo,
-    db:Connection
+    db:Connection,
+    // currently selected game state
+    selected_game: Option<GameId>,
+    is_editing_selected_game:bool,
 }
 
 impl GameTrackerApp{
@@ -33,29 +41,49 @@ impl GameTrackerApp{
             [], 
         ).unwrap();
 
-        let game_list = Self::get_games(&db).unwrap();
+        let games:HashMap<GameId,GameListing> = Self::get_games(&db).unwrap();
+        let filter_expression = "".to_owned();
+        let game_list:Vec<GameId> = Self::get_filtered_games(&games,filter_expression.as_str());
 
-        Self { game_list , ui_info: UIInfo::default(), db }
+        Self { 
+            games, 
+            game_list, 
+            filter_expression,
+            ui_info: UIInfo::default(), 
+            db,
+            selected_game:None,
+            is_editing_selected_game:false
+        }
     }
 
-    fn get_games(db:&Connection)->rusqlite::Result<Vec<GameListing>>{
+    fn get_games(db:&Connection)->rusqlite::Result<HashMap<GameId,GameListing>>{
         let mut statement = db.prepare(
-            "SELECT title, platform FROM games"
+            "SELECT title, platform, id FROM games"
         )?;
 
         let games = statement.query_map([], |row| {
-            Ok(GameListing {
+            let game = GameListing {
                 title: row.get(0)?,
                 platform: row.get(1)?,
                 ..Default::default() // TODO extract more fields
-            })
+            };
+            let id:GameId = row.get(2)?;
+            Ok((id,game))
         })?;
-        games.collect()
+        games.collect::<Result<HashMap<GameId,GameListing>,_>>()
+    }
+
+    fn get_filtered_games(games:&HashMap<GameId,GameListing>,filter_expression:&str)->Vec<GameId>{
+        if filter_expression == ""{
+            return games.keys().copied().collect();
+        }else{
+            todo!();
+        }
     }
 
     fn save_all_games(&self) -> rusqlite::Result<()>{
-        for game in &self.game_list{
-            game.add_to_db(&self.db)?;
+        for (id,game) in &self.games{
+            game.add_to_db(&self.db,Some(*id))?;
         }
         Ok(())
     }
@@ -65,7 +93,10 @@ impl GameTrackerApp{
 struct UIInfo{
     title_text:String,
     platform_text:String,
+    show_new_game_form:bool,
 }
+
+type GameId = i64;
 
 #[derive(Default)]
 struct GameListing{
@@ -91,9 +122,15 @@ impl GameListing{
         ui.end_row();
     }
 
-    fn add_to_db(&self,db:&Connection) -> rusqlite::Result<()>{
-        db.execute("INSERT INTO games (title, platform) VALUES (?1, ?2)", (self.title.clone(), self.platform.clone()))?;
-        Ok(())
+    fn add_to_db(&self,db:&Connection,id:Option<i64>) -> rusqlite::Result<GameId>{
+        if let Some(id) = id{
+            db.execute("INSERT INTO games (title, platform, id) VALUES (?1, ?2, ?3)", (self.title.clone(), self.platform.clone(),id))?;
+            Ok(id)
+        } else {
+            db.execute("INSERT INTO games (title, platform) VALUES (?1, ?2)", (self.title.clone(), self.platform.clone()))?;
+            Ok(db.last_insert_rowid())
+        }
+       
     }
 }
 
@@ -107,16 +144,17 @@ const PLATFORM_OPTIONS:[&'static str; 5]  = [
 
 impl eframe::App for GameTrackerApp{
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame){
-        egui::CentralPanel::default().show( ui, |ui|{
-            input_field_string(ui,"Title",&mut self.ui_info.title_text);
-            input_field_select(ui,"Platform",&PLATFORM_OPTIONS,&mut self.ui_info.platform_text);
-            if ui.button("Add Game").clicked() && self.ui_info.title_text.len()>0 && self.ui_info.platform_text.len()>0 {
-                let game = GameListing::from_title_and_platform(self.ui_info.title_text.clone(), self.ui_info.platform_text.clone());
-                game.add_to_db(&self.db).unwrap();
-                self.game_list.push(game);
-                self.ui_info.title_text = "".into();
-                self.ui_info.platform_text = "".into();
+        egui::Panel::top("menu bar").show(ui,|ui|{
+            if ui.button("Add Game").clicked(){
+                self.ui_info.show_new_game_form = true;
             }
+        });
+        egui::Panel::left("game_list")
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(150.0)
+            .max_size(500.0)
+            .show(ui, |ui|{
             egui::Grid::new("games").show(ui,|ui|{
                 ui.label("Game Title");
                 ui.label("Platform");
@@ -128,17 +166,58 @@ impl eframe::App for GameTrackerApp{
                 ui.label(format!("{:=<8}",""));
                 ui.label(format!("{:=<8}",""));
                 ui.end_row();
-                for game in &self.game_list{
+                for id in &self.game_list{
+                    let game = self.games.get(id).unwrap();
                     game.draw_as_list_item(ui);
                 }
 
             });
-            // ui.label(format!("{:20} | {:10} | {:3} | {:5}","Game Title","Platform","Rating","Playtime"));
-            // ui.label(format!("{:=<13} | {:=<8} | {:=<5} | {:=<7}","","","",""));
-            // for game in &self.game_list{
-            //     game.draw_as_list_item(ui);
-            // }
         });
+        egui::CentralPanel::default().show(ui,|ui|{
+            if let Some(id) = &self.selected_game{
+                let mut game = &self.games.get(id).unwrap();
+                if ui.button(
+                    if self.is_editing_selected_game{
+                        "Begin Editing"
+                    }else{
+                        "Stop Editing"
+                    }
+                ).clicked(){
+                    self.is_editing_selected_game = !self.is_editing_selected_game;
+                }
+                ui.label("Game Selected");
+                ui.label(&game.title);
+                ui.label(&game.platform);
+                ui.label(format!("{:?}",&game.personal_rating));
+                ui.label(format!("{:?}",&game.time_played));
+                ui.label(format!("{:?}",&game.tags));
+            }else{
+                ui.label("Nothing Selected");
+            }
+        });
+        if self.ui_info.show_new_game_form {
+            egui::Window::new("Add Game")
+            .collapsible(false)
+            // .open(&mut self.ui_info.show_new_game_form)
+            .show(ui, |ui|{
+                input_field_string(ui,"Title",&mut self.ui_info.title_text);
+                input_field_select(ui,"Platform",&PLATFORM_OPTIONS,&mut self.ui_info.platform_text);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min),|ui|{
+                    if ui.button("Confirm").clicked() && self.ui_info.title_text.len()>0 && self.ui_info.platform_text.len()>0 {
+                        let game = GameListing::from_title_and_platform(self.ui_info.title_text.clone(), self.ui_info.platform_text.clone());
+                        let id = game.add_to_db(&self.db,None).unwrap();
+                        self.games.insert(id, game);
+                        self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
+                        self.ui_info.title_text = "".into();
+                        self.ui_info.platform_text = "".into();
+                        self.ui_info.show_new_game_form = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.ui_info.show_new_game_form = false;
+                    }
+                })
+            });
+        }
     }
 }
 
