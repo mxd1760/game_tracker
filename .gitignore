@@ -1,2 +1,4 @@
 /target
 games.db
+tests.db
+test_dbs

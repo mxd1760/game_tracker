@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use eframe::egui;
 use rusqlite::Connection;
 
+#[cfg(test)]
+mod tests;
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions::default();
 
@@ -31,7 +34,7 @@ struct GameTrackerApp{
 }
 
 impl GameTrackerApp{
-    fn with_db(db:Connection)->Self{
+    fn format_db(db:&Connection){
         db.execute( // TODO add more fields
             "CREATE TABLE IF NOT EXISTS games (
             id INTEGER PRIMARY KEY,
@@ -40,8 +43,12 @@ impl GameTrackerApp{
             )",
             [], 
         ).unwrap();
+    }
 
-        let games:HashMap<GameId,GameListing> = Self::get_games(&db).unwrap();
+    fn with_db(db:Connection)->Self{
+        Self::format_db(&db);
+
+        let games:HashMap<GameId,GameListing> = Self::load_games_from_db(&db).unwrap();
         let filter_expression = "".to_owned();
         let game_list:Vec<GameId> = Self::get_filtered_games(&games,filter_expression.as_str());
 
@@ -56,7 +63,7 @@ impl GameTrackerApp{
         }
     }
 
-    fn get_games(db:&Connection)->rusqlite::Result<HashMap<GameId,GameListing>>{
+    fn load_games_from_db(db:&Connection)->rusqlite::Result<HashMap<GameId,GameListing>>{
         let mut statement = db.prepare(
             "SELECT title, platform, id FROM games"
         )?;
@@ -98,8 +105,8 @@ struct UIInfo{
 
 type GameId = i64;
 
-#[derive(Default)]
-struct GameListing{
+#[derive(Default, PartialEq, Eq, Debug)]
+pub struct GameListing{
     title:String,
     platform:String,
     launch_command:Option<String>,
@@ -113,6 +120,21 @@ impl GameListing{
         Self{title,platform,..Default::default()}
     }
 
+    fn load_from_db_by_title(db:&Connection,title:&str)->rusqlite::Result<Self>{
+        let mut statement = db.prepare(
+            "SELECT title, platform, id FROM games WHERE title = ?1"
+        )?;
+        statement.query_row([title],|row| {
+            let game = GameListing {
+                title: row.get(0)?,
+                platform: row.get(1)?,
+                ..Default::default() // TODO extract more fields
+            };
+            // let id:GameId = row.get(2)?;
+            Ok(game)
+        })
+    }
+
     fn draw_as_list_item(&self,ui:&mut egui::Ui){
         // ui.label(format!("{:20} | {:10} | {:3} | {:5}",self.title,self.platform,self.personal_rating,self.time_played));
         ui.label(self.title.clone());
@@ -124,7 +146,7 @@ impl GameListing{
 
     fn add_to_db(&self,db:&Connection,id:Option<i64>) -> rusqlite::Result<GameId>{
         if let Some(id) = id{
-            db.execute("INSERT INTO games (title, platform, id) VALUES (?1, ?2, ?3)", (self.title.clone(), self.platform.clone(),id))?;
+            db.execute("INSERT OR IGNORE INTO games (title, platform, id) VALUES (?1, ?2, ?3)", (self.title.clone(), self.platform.clone(),id))?;
             Ok(id)
         } else {
             db.execute("INSERT INTO games (title, platform) VALUES (?1, ?2)", (self.title.clone(), self.platform.clone()))?;
