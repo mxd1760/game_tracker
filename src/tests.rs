@@ -14,7 +14,7 @@ fn saved_game_can_be_retrieved() {
 
     game.add_to_db(&db,None).unwrap();
 
-    let loaded = GameListing::load_from_db_by_title(&db,"Super Mario 64").unwrap();
+    let loaded = GameListing::load_from_db_by_title(&db,"Super Mario 64").unwrap().unwrap();
 
     assert_eq!(loaded, game);
 }
@@ -43,15 +43,62 @@ fn save_multiple_games(){
 
 #[test]
 fn update_a_game(){
-    todo!();
+    const DB_STR:&str = "test_dbs/uag.db";
+    let db = Connection::open(DB_STR).unwrap();
+    GameTrackerApp::format_db(&db);
+
+    let game = GameListing::from_title_and_platform("Super Mario 64".into(),"N64".into());
+
+    let id = game.add_to_db(&db,None).unwrap();
+
+    let updated_game = GameListing::from_title_and_platform("Super Mario Galaxy".into(),"Wii".into());
+    
+    updated_game.add_to_db(&db,Some(id)).unwrap();
+
+    let loaded = GameListing::load_from_db_by_id(&db,id).unwrap().unwrap();
+
+    assert_eq!(loaded, updated_game);
+    assert_ne!(loaded, game);
 }
+
 
 #[test]
 fn delete_a_game(){
+    const DB_STR:&str = "test_dbs/dag.db";
+    let db = Connection::open(DB_STR).unwrap();
+    GameTrackerApp::format_db(&db);
+
+    let game = GameListing::from_title_and_platform("Super Mario 64".into(),"N64".into());
+
+    let id = game.add_to_db(&db,None).unwrap();
+
+    game.remove_from_db(&db, id).unwrap();
+
+    assert!(GameListing::load_from_db_by_id(&db,id).unwrap().is_none())
+}
+
+
+#[test]
+fn verify_db_file_integrity_between_sessions(){
     todo!();
 }
 
 #[test]
-fn verify_db_integrity_after_connection_closed(){
+fn cannot_duplicate_game_id(){
     todo!();
+}
+
+#[test]
+fn delete_missing_game(){
+    todo!()
+}
+
+#[test]
+fn update_missing_game(){
+    todo!()
+}
+
+#[test]
+fn database_rejects_invalid_data(){
+    todo!()
 }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 #[cfg(test)]
 mod tests;
@@ -120,7 +120,7 @@ impl GameListing{
         Self{title,platform,..Default::default()}
     }
 
-    fn load_from_db_by_title(db:&Connection,title:&str)->rusqlite::Result<Self>{
+    fn load_from_db_by_title(db:&Connection,title:&str)->rusqlite::Result<Option<Self>>{
         let mut statement = db.prepare(
             "SELECT title, platform, id FROM games WHERE title = ?1"
         )?;
@@ -132,7 +132,22 @@ impl GameListing{
             };
             // let id:GameId = row.get(2)?;
             Ok(game)
-        })
+        }).optional()
+    }
+
+    fn load_from_db_by_id(db:&Connection,id:i64)->rusqlite::Result<Option<Self>>{
+        let mut statement = db.prepare(
+            "SELECT title, platform, id FROM games WHERE id = ?1"
+        )?;
+        statement.query_row([id],|row| {
+            let game = GameListing {
+                title: row.get(0)?,
+                platform: row.get(1)?,
+                ..Default::default() // TODO extract more fields
+            };
+            // let id:GameId = row.get(2)?;
+            Ok(game)
+        }).optional()
     }
 
     fn draw_as_list_item(&self,ui:&mut egui::Ui){
@@ -146,13 +161,20 @@ impl GameListing{
 
     fn add_to_db(&self,db:&Connection,id:Option<i64>) -> rusqlite::Result<GameId>{
         if let Some(id) = id{
-            db.execute("INSERT OR IGNORE INTO games (title, platform, id) VALUES (?1, ?2, ?3)", (self.title.clone(), self.platform.clone(),id))?;
+            db.execute("INSERT INTO games (title, platform, id) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET 
+            title = excluded.title,
+            platform = excluded.platform"
+            , (self.title.clone(), self.platform.clone(),id))?;
             Ok(id)
         } else {
             db.execute("INSERT INTO games (title, platform) VALUES (?1, ?2)", (self.title.clone(), self.platform.clone()))?;
             Ok(db.last_insert_rowid())
         }
-       
+    }
+
+    fn remove_from_db(&self,db:&Connection,id:i64)-> rusqlite::Result<GameId>{
+        db.execute("DELETE FROM games WHERE id=?1",(id,))?;
+        Ok(id)
     }
 }
 
@@ -197,7 +219,7 @@ impl eframe::App for GameTrackerApp{
         });
         egui::CentralPanel::default().show(ui,|ui|{
             if let Some(id) = &self.selected_game{
-                let mut game = &self.games.get(id).unwrap();
+                let game = &self.games.get(id).unwrap();
                 if ui.button(
                     if self.is_editing_selected_game{
                         "Begin Editing"
