@@ -87,6 +87,9 @@ impl GameTrackerApp{
             todo!();
         }
     }
+    fn update_game_list(&mut self){
+        self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
+    }
 
     fn save_all_games(&self) -> rusqlite::Result<()>{
         for (id,game) in &self.games{
@@ -150,14 +153,14 @@ impl GameListing{
         }).optional()
     }
 
-    fn draw_as_list_item(&self,ui:&mut egui::Ui){
-        // ui.label(format!("{:20} | {:10} | {:3} | {:5}",self.title,self.platform,self.personal_rating,self.time_played));
-        ui.label(self.title.clone());
-        ui.label(self.platform.clone());
-        ui.label(format!("{}",self.personal_rating));
-        ui.label(format!("{}",self.time_played));
-        ui.end_row();
-    }
+    // fn draw_as_list_item(&self,ui:&mut egui::Ui){
+    //     // ui.label(format!("{:20} | {:10} | {:3} | {:5}",self.title,self.platform,self.personal_rating,self.time_played));
+    //     ui.label(self.title.clone());
+    //     // ui.label(self.platform.clone());
+    //     // ui.label(format!("{}",self.personal_rating));
+    //     // ui.label(format!("{}",self.time_played));
+    //     ui.end_row();
+    // }
 
     fn add_to_db(&self,db:&Connection,id:Option<i64>) -> rusqlite::Result<GameId>{
         if let Some(id) = id{
@@ -199,29 +202,37 @@ impl eframe::App for GameTrackerApp{
             .min_size(150.0)
             .max_size(500.0)
             .show(ui, |ui|{
-            egui::Grid::new("games").show(ui,|ui|{
-                ui.label("Game Title");
-                ui.label("Platform");
-                ui.label("Rating");
-                ui.label("Playtime");
-                ui.end_row();
-                ui.label(format!("{:=<20}",""));
-                ui.label(format!("{:=<10}",""));
-                ui.label(format!("{:=<8}",""));
-                ui.label(format!("{:=<8}",""));
-                ui.end_row();
+            // egui::Grid::new("games").show(ui,|ui|{
+                // ui.label("Game Title");
+                // // ui.label("Platform");
+                // // ui.label("Rating");
+                // // ui.label("Playtime");
+                // ui.end_row();
+                // ui.label(format!("{:=<20}",""));
+                // // ui.label(format!("{:=<10}",""));
+                // // ui.label(format!("{:=<8}",""));
+                // // ui.label(format!("{:=<8}",""));
+                // ui.end_row();
                 for id in &self.game_list{
-                    let game = self.games.get(id).unwrap();
-                    game.draw_as_list_item(ui);
+                    let game_text = self.games.get(id).unwrap().title.clone();
+                    // game.draw_as_list_item(ui);
+                    let selected = Some(*id) == self.selected_game;
+                    if ui.selectable_label(selected, game_text).clicked(){
+                        if selected{
+                            self.selected_game = None
+                        }else{
+                            self.selected_game = Some(*id)
+                        }
+                    }
                 }
 
-            });
+            // });
         });
         egui::CentralPanel::default().show(ui,|ui|{
             if let Some(id) = &self.selected_game{
                 let game = &self.games.get(id).unwrap();
                 if ui.button(
-                    if self.is_editing_selected_game{
+                    if !self.is_editing_selected_game{
                         "Begin Editing"
                     }else{
                         "Stop Editing"
@@ -235,6 +246,24 @@ impl eframe::App for GameTrackerApp{
                 ui.label(format!("{:?}",&game.personal_rating));
                 ui.label(format!("{:?}",&game.time_played));
                 ui.label(format!("{:?}",&game.tags));
+                if self.is_editing_selected_game{
+                    let remaining_height = ui.available_height();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(50.0, remaining_height),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui.button("Delete").clicked(){
+                                // TODO: add "are you sure" popup
+                                self.is_editing_selected_game = false;
+                                let id = self.selected_game.unwrap();
+                                self.selected_game = None;
+                                let _ = self.games.get(&id).unwrap().remove_from_db(&self.db, id);
+                                self.games.remove(&id);
+                                self.update_game_list();
+                            };
+                        }
+                    );
+                };
             }else{
                 ui.label("Nothing Selected");
             }
