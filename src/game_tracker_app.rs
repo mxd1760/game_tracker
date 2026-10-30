@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use eframe::egui;
 
-use crate::{UIInfo, game_listing::{GameId, GameListing}, gt_repository::GTRepository, input_field_string};
+use crate::{UIInfo, game_listing::{GameId, GameListing, WebLink}, gt_repository::GTRepository, input_field_string};
 
 
 
@@ -100,7 +100,7 @@ impl eframe::App for GameTrackerApp{
         });
         egui::CentralPanel::default().show(ui,|ui|{
             if let Some(id) = &self.selected_game{
-                let game = &self.games.get(id).unwrap();
+                let game = self.games.get_mut(id).unwrap();
                 if ui.button(
                     if !self.is_editing_selected_game{
                         "Begin Editing"
@@ -110,13 +110,24 @@ impl eframe::App for GameTrackerApp{
                 ).clicked(){
                     self.is_editing_selected_game = !self.is_editing_selected_game;
                 }
-                ui.label("Game Selected");
-                ui.label(&game.title);
-                // ui.label(&game.platform);
-                // ui.label(format!("{:?}",&game.personal_rating));
-                // ui.label(format!("{:?}",&game.time_played));
-                // ui.label(format!("{:?}",&game.tags));
-                if self.is_editing_selected_game{
+                
+                if !self.is_editing_selected_game{
+                    ui.label(&game.title); // title
+                    // metadata
+                    for i in &game.metadata{
+                        i.draw_static(ui);
+                    }
+                }else{
+                    ui.text_edit_singleline(&mut game.title);// title
+                    // metadata
+                    for i in &mut game.metadata{
+                        i.draw_edit(ui);
+                    }
+                    // add metadata buttons
+                    if ui.button("add web link").clicked(){
+                        game.metadata.push(crate::game_listing::GameMetadata::WebsiteLink(None, WebLink{name:"".into(),url:"".into()}))
+                    }
+                    // delete button
                     let remaining_height = ui.available_height();
                     ui.allocate_ui_with_layout(
                         egui::vec2(50.0, remaining_height),

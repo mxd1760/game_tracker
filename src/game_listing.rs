@@ -1,3 +1,4 @@
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 
@@ -14,8 +15,8 @@ pub enum GameMetadata{
 }
 #[derive(Serialize,Deserialize, PartialEq, Eq, Debug)]
 pub struct WebLink{
-    name:String,
-    url:String
+    pub(crate) name:String,
+    pub(crate) url:String
 }
 pub const WEBSITE: &str = "WEBSITE";
 pub const TIME_PLAYED: &str = "TIME_PLAYED";
@@ -34,6 +35,29 @@ impl GameMetadata{
             _=>{GameMetadata::Tag(Some(id),v.to_owned())}
         }
     }
+
+    pub fn draw_static(&self,ui:&mut egui::Ui){
+        match self{
+            GameMetadata::Tag(_, tag) => ui.label(tag),
+            GameMetadata::LaunchCommand(_, cmd) => ui.label(cmd),
+            GameMetadata::PersonalRating(_, rating) => ui.label(rating.to_string()),
+            GameMetadata::TimePlayed(_, time) => ui.label(time.to_string()),
+            GameMetadata::WebsiteLink(_, web_link) => ui.hyperlink_to(web_link.name.clone(),web_link.url.clone()),
+        };
+    }
+    pub fn draw_edit(&mut self,ui:&mut egui::Ui){
+        match self{
+            GameMetadata::Tag(_, tag) => {ui.text_edit_singleline(tag);},
+            GameMetadata::LaunchCommand(_, cmd) => {ui.text_edit_singleline(cmd);},
+            GameMetadata::PersonalRating(_, rating) => {ui.add(egui::DragValue::new(rating));},
+            GameMetadata::TimePlayed(_, time) => {ui.add(egui::DragValue::new(time));},
+            GameMetadata::WebsiteLink(_, web_link) => {ui.horizontal(|ui|{
+                ui.text_edit_singleline(&mut web_link.name);
+                ui.text_edit_singleline(&mut web_link.url);  
+            });},
+        };
+    }
+
 }
 
 #[derive(Default, PartialEq, Eq, Debug)]
