@@ -1,0 +1,179 @@
+use std::collections::HashMap;
+
+use eframe::egui;
+
+use crate::{UIInfo, game_listing::{GameId, GameListing}, gt_repository::GTRepository, input_field_string};
+
+
+
+pub struct GameTrackerApp{
+    // all games loaded
+    games: HashMap<GameId,GameListing>,
+    // sorted/filtered game list
+    game_list:Vec<GameId>,
+    filter_expression:String,
+    // filter expression
+    ui_info:UIInfo,
+    repo:GTRepository,
+    // currently selected game state
+    selected_game: Option<GameId>,
+    is_editing_selected_game:bool,
+}
+
+impl GameTrackerApp{
+    pub fn with_repo(repo:GTRepository)->Self{
+        let games:HashMap<GameId,GameListing> = repo.get_all_games().unwrap();
+        let filter_expression = "".to_owned();
+        let game_list:Vec<GameId> = Self::get_filtered_games(&games,filter_expression.as_str());
+
+        Self { 
+            games, 
+            game_list, 
+            filter_expression,
+            ui_info: UIInfo::default(), 
+            repo,
+            selected_game:None,
+            is_editing_selected_game:false
+        }
+    }
+
+    // fn load_games_from_db(db:&Connection)->rusqlite::Result<HashMap<GameId,GameListing>>{
+    //     let mut statement = db.prepare(
+    //         "SELECT title, platform, id FROM games"
+    //     )?;
+
+    //     let games = statement.query_map([], |row| {
+    //         let game = GameListing {
+    //             title: row.get(0)?,
+    //             ..Default::default() // TODO extract more fields
+    //         };
+    //         let id:GameId = row.get(2)?;
+    //         Ok((id,game))
+    //     })?;
+    //     games.collect::<Result<HashMap<GameId,GameListing>,_>>()
+    // }
+
+    pub fn get_filtered_games(games:&HashMap<GameId,GameListing>,filter_expression:&str)->Vec<GameId>{
+        if filter_expression == ""{
+            return games.keys().copied().collect();
+        }else{
+            todo!();
+        }
+    }
+    pub fn update_game_list(&mut self){
+        self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
+    }
+
+    pub fn _save_all_games(&self) -> rusqlite::Result<()>{
+        for (id,game) in &self.games{
+            self.repo.save_game(game, Some(*id))?;
+        }
+        Ok(())
+    }
+}
+
+
+impl eframe::App for GameTrackerApp{
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame){
+        egui::Panel::top("menu bar").show(ui,|ui|{
+            if ui.button("Add Game").clicked(){
+                self.ui_info.show_new_game_form = true;
+            }
+        });
+        egui::Panel::left("game_list")
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(150.0)
+            .max_size(500.0)
+            .show(ui, |ui|{
+            // egui::Grid::new("games").show(ui,|ui|{
+                // ui.label("Game Title");
+                // // ui.label("Platform");
+                // // ui.label("Rating");
+                // // ui.label("Playtime");
+                // ui.end_row();
+                // ui.label(format!("{:=<20}",""));
+                // // ui.label(format!("{:=<10}",""));
+                // // ui.label(format!("{:=<8}",""));
+                // // ui.label(format!("{:=<8}",""));
+                // ui.end_row();
+                for id in &self.game_list{
+                    let game_text = self.games.get(id).unwrap().title.clone();
+                    // game.draw_as_list_item(ui);
+                    let selected = Some(*id) == self.selected_game;
+                    if ui.selectable_label(selected, game_text).clicked(){
+                        if selected{
+                            self.selected_game = None
+                        }else{
+                            self.selected_game = Some(*id)
+                        }
+                    }
+                }
+
+            // });
+        });
+        egui::CentralPanel::default().show(ui,|ui|{
+            if let Some(id) = &self.selected_game{
+                let game = &self.games.get(id).unwrap();
+                if ui.button(
+                    if !self.is_editing_selected_game{
+                        "Begin Editing"
+                    }else{
+                        "Stop Editing"
+                    }
+                ).clicked(){
+                    self.is_editing_selected_game = !self.is_editing_selected_game;
+                }
+                ui.label("Game Selected");
+                ui.label(&game.title);
+                // ui.label(&game.platform);
+                // ui.label(format!("{:?}",&game.personal_rating));
+                // ui.label(format!("{:?}",&game.time_played));
+                // ui.label(format!("{:?}",&game.tags));
+                if self.is_editing_selected_game{
+                    let remaining_height = ui.available_height();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(50.0, remaining_height),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui.button("Delete").clicked(){
+                                // TODO: add "are you sure" popup
+                                self.is_editing_selected_game = false;
+                                let id = self.selected_game.unwrap();
+                                self.selected_game = None;
+                                let _ = self.repo.remove_game(id);
+                                self.games.remove(&id);
+                                self.update_game_list();
+                            };
+                        }
+                    );
+                };
+            }else{
+                ui.label("Nothing Selected");
+            }
+        });
+        if self.ui_info.show_new_game_form {
+            egui::Window::new("Add Game")
+            .collapsible(false)
+            // .open(&mut self.ui_info.show_new_game_form)
+            .show(ui, |ui|{
+                input_field_string(ui,"Title",&mut self.ui_info.title_text);
+                // input_field_select(ui,"Platform",&PLATFORM_OPTIONS,&mut self.ui_info.platform_text);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min),|ui|{
+                    if ui.button("Confirm").clicked() && self.ui_info.title_text.len()>0 {
+                        let game = GameListing::from_title_and_platform(self.ui_info.title_text.clone());
+                        let id = self.repo.save_game(&game, None).unwrap();
+                        self.games.insert(id, game);
+                        self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
+                        self.ui_info.title_text = "".into();
+                        self.ui_info.platform_text = "".into();
+                        self.ui_info.show_new_game_form = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.ui_info.show_new_game_form = false;
+                    }
+                })
+            });
+        }
+    }
+}

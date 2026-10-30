@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use crate::{GameId, GameListing, GameMetadata, LAUNCH_COMMAND, MetaId, PERSONAL_RATING, TAG, TIME_PLAYED, WEBSITE};
+use crate::game_listing::{GameId, GameListing, GameMetadata, LAUNCH_COMMAND, MetaId, PERSONAL_RATING, TAG, TIME_PLAYED, WEBSITE};
+
 
 pub struct GTRepository {
     conn: rusqlite::Connection,
@@ -49,7 +50,7 @@ impl GTRepository {
                 title: row.get(0)?,
                 ..Default::default()
             };
-            let id:GameId = row.get(2)?;
+            let id:GameId = row.get(1)?;
             Ok((id,game))
         })?.collect::<Result<HashMap<GameId,GameListing>,_>>()?;
 
