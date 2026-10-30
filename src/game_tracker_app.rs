@@ -64,7 +64,7 @@ impl GameTrackerApp{
         self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
     }
 
-    pub fn _save_all_games(&self) -> rusqlite::Result<()>{
+    pub fn _save_all_games(&self) -> Result<(),Box<dyn std::error::Error>>{
         for (id,game) in &self.games{
             self.repo.save_game(game, Some(*id))?;
         }
@@ -86,20 +86,8 @@ impl eframe::App for GameTrackerApp{
             .min_size(150.0)
             .max_size(500.0)
             .show(ui, |ui|{
-            // egui::Grid::new("games").show(ui,|ui|{
-                // ui.label("Game Title");
-                // // ui.label("Platform");
-                // // ui.label("Rating");
-                // // ui.label("Playtime");
-                // ui.end_row();
-                // ui.label(format!("{:=<20}",""));
-                // // ui.label(format!("{:=<10}",""));
-                // // ui.label(format!("{:=<8}",""));
-                // // ui.label(format!("{:=<8}",""));
-                // ui.end_row();
                 for id in &self.game_list{
                     let game_text = self.games.get(id).unwrap().title.clone();
-                    // game.draw_as_list_item(ui);
                     let selected = Some(*id) == self.selected_game;
                     if ui.selectable_label(selected, game_text).clicked(){
                         if selected{
@@ -109,8 +97,6 @@ impl eframe::App for GameTrackerApp{
                         }
                     }
                 }
-
-            // });
         });
         egui::CentralPanel::default().show(ui,|ui|{
             if let Some(id) = &self.selected_game{

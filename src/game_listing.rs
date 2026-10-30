@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 
 pub type GameId = i64;
 pub type MetaId = i64;
@@ -8,7 +10,12 @@ pub enum GameMetadata{
     LaunchCommand(Option<MetaId>,String),
     PersonalRating(Option<MetaId>,u8),
     TimePlayed(Option<MetaId>,u64),
-    WebsiteLink(Option<MetaId>,String),
+    WebsiteLink(Option<MetaId>,WebLink),
+}
+#[derive(Serialize,Deserialize, PartialEq, Eq, Debug)]
+pub struct WebLink{
+    name:String,
+    url:String
 }
 pub const WEBSITE: &str = "WEBSITE";
 pub const TIME_PLAYED: &str = "TIME_PLAYED";
@@ -17,11 +24,10 @@ pub const LAUNCH_COMMAND: &str = "LAUNCH_COMMAND";
 pub const TAG: &str = "TAG";
 
 
-
 impl GameMetadata{
     pub fn decode(t:&str,v:&str,id:MetaId)->Self{
         match t{
-            WEBSITE =>{GameMetadata::WebsiteLink(Some(id),v.to_owned())},
+            WEBSITE =>{GameMetadata::WebsiteLink(Some(id),serde_json::from_str(&v).unwrap())},
             TIME_PLAYED =>{GameMetadata::TimePlayed(Some(id),v.parse::<u64>().unwrap())},
             PERSONAL_RATING =>{GameMetadata::PersonalRating(Some(id),v.parse::<u8>().unwrap())},
             LAUNCH_COMMAND =>{GameMetadata::LaunchCommand(Some(id),v.to_owned())}

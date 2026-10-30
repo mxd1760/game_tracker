@@ -72,7 +72,7 @@ impl GTRepository {
         Ok(games)
     }
 
-    pub fn save_game(&self, game: &GameListing,id:Option<GameId>) -> rusqlite::Result<GameId> {
+    pub fn save_game(&self, game: &GameListing,id:Option<GameId>) -> Result<GameId,Box<dyn std::error::Error>> {
         // Execute INSERT or UPDATE.
         let game_id:GameId = if let Some(id) = id{
             self.conn.execute("
@@ -91,7 +91,7 @@ impl GTRepository {
                 GameMetadata::LaunchCommand(mid, value) => self.save_metadata(game_id,*mid, LAUNCH_COMMAND, value)?,
                 GameMetadata::PersonalRating(mid, value) => self.save_metadata(game_id,*mid, PERSONAL_RATING, format!("{:?}",value).as_str())?,
                 GameMetadata::TimePlayed(mid, value) => self.save_metadata(game_id,*mid, TIME_PLAYED, format!("{:?}",value).as_str())?,
-                GameMetadata::WebsiteLink(mid, value) => self.save_metadata(game_id,*mid, WEBSITE, value)?,
+                GameMetadata::WebsiteLink(mid, value) => self.save_metadata(game_id,*mid, WEBSITE, serde_json::to_string(value)?.as_str())?,
             }
         }
 
