@@ -3,10 +3,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use crate::{
-    UIInfo,
-    game_listing::{GameId, GameListing, WebLink},
-    gt_repository::GTRepository,
-    input_field_string,
+    UIInfo, game_listing::{DELETE_SENTINAL, GameId, GameListing, GameMetadata, MetaId, WebLink}, gt_repository::GTRepository, input_field_string,
 };
 
 pub struct GameTrackerApp {
@@ -129,8 +126,32 @@ impl eframe::App for GameTrackerApp {
                 } else {
                     ui.text_edit_singleline(&mut game.title); // title
                     // metadata
-                    for i in &mut game.metadata {
-                        i.draw_edit(ui);
+                    let mut to_be_deleted = vec![];
+                    for i in 0..game.metadata.len() {
+                        let item:&mut GameMetadata = game.metadata.get_mut(i).unwrap();
+                        match item.draw_edit(ui){
+                            Some(v) => {
+                                if v==DELETE_SENTINAL{
+                                    to_be_deleted.push(i);
+                                }
+                            },
+                            None => (),
+                        }
+                    }
+                    for x in to_be_deleted{
+                        let metadata = game.metadata.get(x).unwrap();
+                        let meta_id:&Option<MetaId> = match metadata{
+                            GameMetadata::Tag(g, _) => g,
+                            GameMetadata::LaunchCommand(g, _) => g,
+                            GameMetadata::PersonalRating(g, _) => g,
+                            GameMetadata::TimePlayed(g, _) => g,
+                            GameMetadata::WebsiteLink(g, _) => g,
+                        };
+                        match meta_id{
+                            Some(mid) => self.repo.remove_metadata(*id, *mid).unwrap(),
+                            None => (),
+                        };
+                        game.metadata.remove(x);
                     }
                     // add metadata buttons
                     if ui.button("add web link").clicked() {
@@ -142,6 +163,9 @@ impl eframe::App for GameTrackerApp {
                                     url: "".into(),
                                 },
                             ))
+                    }
+                    if ui.button("add Tag").clicked(){
+                        game.metadata.push(crate::game_listing::GameMetadata::Tag(None, "".into()))
                     }
                     // delete button
                     let remaining_height = ui.available_height();

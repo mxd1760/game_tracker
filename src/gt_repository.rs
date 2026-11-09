@@ -152,4 +152,9 @@ impl GTRepository {
         self.conn.execute("DELETE FROM games WHERE id=?1", (id,))?;
         Ok(id)
     }
+
+    pub fn remove_metadata(&self, id: GameId, meta_id:MetaId) -> rusqlite::Result<()>{
+        self.conn.execute("DELETE FROM metadata WHERE game_id=?1 AND id=?2",(id,meta_id))?;
+        Ok(())
+    }
 }

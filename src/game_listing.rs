@@ -22,6 +22,8 @@ pub const TIME_PLAYED: &str = "TIME_PLAYED";
 pub const PERSONAL_RATING: &str = "PERSONAL_RATING";
 pub const LAUNCH_COMMAND: &str = "LAUNCH_COMMAND";
 pub const TAG: &str = "TAG";
+pub const DELETE_SENTINAL: &str = "DELETE";
+
 
 impl GameMetadata {
     pub fn decode(t: &str, v: &str, id: MetaId) -> Self {
@@ -51,27 +53,42 @@ impl GameMetadata {
             }
         };
     }
-    pub fn draw_edit(&mut self, ui: &mut egui::Ui) {
+    pub fn draw_edit(&mut self, ui: &mut egui::Ui) -> Option<&str> {
         match self {
             GameMetadata::Tag(_, tag) => {
-                ui.text_edit_singleline(tag);
+                let mut out = None;
+                ui.horizontal(|ui|{
+                    ui.text_edit_singleline(tag);
+                    if ui.button("x").clicked(){
+                        out = Some(DELETE_SENTINAL)
+                    }
+                });
+                out
             }
             GameMetadata::LaunchCommand(_, cmd) => {
                 ui.text_edit_singleline(cmd);
+                None
             }
             GameMetadata::PersonalRating(_, rating) => {
                 ui.add(egui::DragValue::new(rating));
+                None
             }
             GameMetadata::TimePlayed(_, time) => {
                 ui.add(egui::DragValue::new(time));
+                None
             }
             GameMetadata::WebsiteLink(_, web_link) => {
+                let mut out = None;
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut web_link.name);
                     ui.text_edit_singleline(&mut web_link.url);
+                    if ui.button("x").clicked(){
+                        out = Some(DELETE_SENTINAL);
+                    }
                 });
+                out
             }
-        };
+        }
     }
 }
 
