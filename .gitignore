@@ -2,3 +2,5 @@
 games.db
 tests.db
 test_dbs
+.vscode/settings.json
+/.vscode
