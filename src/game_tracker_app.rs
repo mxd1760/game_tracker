@@ -23,8 +23,8 @@ pub struct GameTrackerApp {
 impl GameTrackerApp {
     pub fn with_repo(repo: GTRepository) -> Self {
         let games: HashMap<GameId, GameListing> = repo.get_all_games().unwrap();
-        let filter_expression = "".to_owned();
-        let game_list: Vec<GameId> = Self::get_filtered_games(&games, filter_expression.as_str());
+        let filter_expression = String::new();
+        let game_list: Vec<GameId> = Self::get_filtered_games(&games, &filter_expression);
 
         Self {
             games,
@@ -37,31 +37,29 @@ impl GameTrackerApp {
         }
     }
 
-    // fn load_games_from_db(db:&Connection)->rusqlite::Result<HashMap<GameId,GameListing>>{
-    //     let mut statement = db.prepare(
-    //         "SELECT title, platform, id FROM games"
-    //     )?;
-
-    //     let games = statement.query_map([], |row| {
-    //         let game = GameListing {
-    //             title: row.get(0)?,
-    //             ..Default::default() // TODO extract more fields
-    //         };
-    //         let id:GameId = row.get(2)?;
-    //         Ok((id,game))
-    //     })?;
-    //     games.collect::<Result<HashMap<GameId,GameListing>,_>>()
-    // }
-
     pub fn get_filtered_games(
         games: &HashMap<GameId, GameListing>,
         filter_expression: &str,
     ) -> Vec<GameId> {
-        if filter_expression == "" {
-            return games.keys().copied().collect();
-        } else {
-            todo!();
-        }
+        // First collect all game IDs that match the filter
+        let mut matching_games: Vec<GameId> = games
+            .keys()
+            .copied()
+            .filter(|id| {
+                let title = games.get(id).unwrap().title.to_lowercase();
+                filter_expression.to_lowercase().is_empty() || 
+                title.contains(&filter_expression.to_lowercase())
+            })
+            .collect();
+
+        // Then sort alphabetically by title
+        matching_games.sort_by(|&a, &b| {
+            let title_a = games.get(&a).unwrap().title.to_lowercase();
+            let title_b = games.get(&b).unwrap().title.to_lowercase();
+            title_a.cmp(&title_b)
+        });
+
+        matching_games
     }
     pub fn update_game_list(&mut self) {
         self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
@@ -88,18 +86,38 @@ impl eframe::App for GameTrackerApp {
             .min_size(150.0)
             .max_size(500.0)
             .show(ui, |ui| {
-                for id in &self.game_list {
-                    let game_text = self.games.get(id).unwrap().title.clone();
-                    let selected = Some(*id) == self.selected_game;
-                    if ui.selectable_label(selected, game_text).clicked() {
-                        if selected {
-                            self.selected_game = None
-                        } else {
-                            self.selected_game = Some(*id)
+                // Add search/filter input at the top of the game list panel
+                ui.horizontal(|ui| {
+                    ui.label("Search:");
+                    ui.text_edit_singleline(&mut self.filter_expression);
+                    if ui.button("Clear").clicked() {
+                        self.filter_expression.clear();
+                    }
+                });
+                
+                // Compute filtered and sorted list fresh each frame for live search functionality
+                let filtered_games = Self::get_filtered_games(&self.games, &self.filter_expression);
+
+                // Show the filtered and sorted games
+                if !filtered_games.is_empty() {
+                    for id in &filtered_games {
+                        let game_text = self.games.get(id).unwrap().title.clone();
+                        let selected = Some(*id) == self.selected_game;
+                        if ui.selectable_label(selected, game_text).clicked() {
+                            if selected {
+                                self.selected_game = None
+                            } else {
+                                self.selected_game = Some(*id)
+                            }
                         }
                     }
+                } else if self.filter_expression.is_empty() && self.games.is_empty() {
+                    ui.label("No games added yet");
+                } else if !self.filter_expression.is_empty() && filtered_games.is_empty() {
+                    ui.label("No results found");
                 }
             });
+
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(id) = &self.selected_game {
                 let game = self.games.get_mut(id).unwrap();
