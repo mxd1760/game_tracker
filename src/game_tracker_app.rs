@@ -150,17 +150,19 @@ impl eframe::App for GameTrackerApp {
 
                 // Show the filtered and sorted games
                 if !filtered_games.is_empty() {
-                    for id in &filtered_games {
-                        let game_text = self.games.get(id).unwrap().title.clone();
-                        let selected = Some(*id) == self.selected_game;
-                        if ui.selectable_label(selected, game_text).clicked() {
-                            if selected {
-                                self.selected_game = None
-                            } else {
-                                self.selected_game = Some(*id)
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for id in &filtered_games {
+                            let game_text = self.games.get(id).unwrap().title.clone();
+                            let selected = Some(*id) == self.selected_game;
+                            if ui.selectable_label(selected, game_text).clicked() {
+                                if selected {
+                                    self.selected_game = None
+                                } else {
+                                    self.selected_game = Some(*id)
+                                }
                             }
                         }
-                    }
+                    });
                 } else if self.filter_expression.is_empty() && self.games.is_empty() {
                     ui.label("No games added yet");
                 } else if !self.filter_expression.is_empty() && filtered_games.is_empty() {
