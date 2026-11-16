@@ -41,24 +41,74 @@ impl GameTrackerApp {
         games: &HashMap<GameId, GameListing>,
         filter_expression: &str,
     ) -> Vec<GameId> {
-        // First collect all game IDs that match the filter
-        let mut matching_games: Vec<GameId> = games
-            .keys()
-            .copied()
-            .filter(|id| {
-                let title = games.get(id).unwrap().title.to_lowercase();
-                filter_expression.to_lowercase().is_empty() || 
-                title.contains(&filter_expression.to_lowercase())
-            })
-            .collect();
+        // Handle empty filter
+        if filter_expression.trim().is_empty() {
+            let mut game_ids: Vec<GameId> = games.keys().copied().collect();
+            game_ids.sort_by(|&a, &b| {
+                let title_a = games.get(&a).unwrap().title.to_lowercase();
+                let title_b = games.get(&b).unwrap().title.to_lowercase();
+                title_a.cmp(&title_b)
+            });
+            return game_ids;
+        }
 
-        // Then sort alphabetically by title
+        // Split the filter expression by OR operator '|'
+        let or_parts: Vec<&str> = filter_expression.split('|').collect();
+        
+        let mut matching_games: Vec<GameId> = Vec::new();
+        
+        for or_part in or_parts {
+            let or_part = or_part.trim();
+            if or_part.is_empty() {
+                continue;
+            }
+            
+            // For each OR part, collect games that match all the terms within it
+            let mut matched_games: Vec<GameId> = games.keys().copied().collect();
+            
+            // Split the OR part into individual terms (space separated)
+            let terms: Vec<&str> = or_part.split_whitespace().collect();
+            
+            for term in terms {
+                matched_games = matched_games.into_iter()
+                    .filter(|id| {
+                        let game = games.get(id).unwrap();
+                        let title = game.title.to_lowercase();
+                        
+                        // Check if this is a tag filter (starts with "tag:")
+                        if term.starts_with("tag:") {
+                            let tag_filter = &term[4..]; // Remove "tag:" prefix
+                            
+                            // Check if any of the game's tags match the tag filter
+                            game.metadata.iter().any(|metadata| {
+                                if let GameMetadata::Tag(_, tag_value) = metadata {
+                                    tag_value.to_lowercase().contains(&tag_filter.to_lowercase())
+                                } else {
+                                    false
+                                }
+                            })
+                        } else {
+                            // Regular text search in title
+                            title.contains(&term.to_lowercase())
+                        }
+                    })
+                    .collect();
+            }
+            
+            // Add the games matching this OR part to our results
+            matching_games.extend(matched_games);
+        }
+        
+        // Remove duplicates and sort alphabetically by title
         matching_games.sort_by(|&a, &b| {
             let title_a = games.get(&a).unwrap().title.to_lowercase();
             let title_b = games.get(&b).unwrap().title.to_lowercase();
             title_a.cmp(&title_b)
         });
-
+        
+        // Remove duplicates while preserving order
+        matching_games.dedup();
+        
         matching_games
     }
     pub fn update_game_list(&mut self) {
