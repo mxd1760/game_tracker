@@ -8,7 +8,7 @@ use crate::game_listing::{
 };
 
 pub struct GTRepository {
-    conn: rusqlite::Connection,
+    pub(crate) conn: rusqlite::Connection,
 }
 
 impl GTRepository {

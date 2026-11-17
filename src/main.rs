@@ -6,8 +6,8 @@ mod game_tracker_app;
 mod gt_repository;
 use crate::{game_tracker_app::GameTrackerApp, gt_repository::GTRepository};
 
-// #[cfg(test)]
-// mod tests;
+#[cfg(test)]
+mod tests;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions::default();
