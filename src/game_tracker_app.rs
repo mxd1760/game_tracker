@@ -115,8 +115,8 @@ impl GameTrackerApp {
         self.game_list = Self::get_filtered_games(&self.games, self.filter_expression.as_str());
     }
 
-    pub fn _save_all_games(&self) -> Result<(), Box<dyn std::error::Error>> {
-        for (id, game) in &self.games {
+    pub fn _save_all_games(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        for (id, game) in &mut self.games {
             self.repo.save_game(game, Some(*id))?;
         }
         Ok(())
@@ -268,10 +268,10 @@ impl eframe::App for GameTrackerApp {
                     // input_field_select(ui,"Platform",&PLATFORM_OPTIONS,&mut self.ui_info.platform_text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         if ui.button("Confirm").clicked() && self.ui_info.title_text.len() > 0 {
-                            let game = GameListing::from_title_and_platform(
+                            let mut game = GameListing::from_title_and_platform(
                                 self.ui_info.title_text.clone(),
                             );
-                            let id = self.repo.save_game(&game, None).unwrap();
+                            let id = self.repo.save_game(&mut game, None).unwrap();
                             self.games.insert(id, game);
                             self.game_list = Self::get_filtered_games(
                                 &self.games,

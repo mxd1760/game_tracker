@@ -78,7 +78,7 @@ impl GTRepository {
 
     pub fn save_game(
         &self,
-        game: &GameListing,
+        game: &mut GameListing,
         id: Option<GameId>,
     ) -> Result<GameId, Box<dyn std::error::Error>> {
         // Execute INSERT or UPDATE.
@@ -98,27 +98,24 @@ impl GTRepository {
             self.conn.last_insert_rowid()
         };
 
-        for item in &game.metadata {
-            match item {
-                GameMetadata::Tag(mid, value) => self.save_metadata(game_id, *mid, TAG, value)?,
-                GameMetadata::LaunchCommand(mid, value) => {
-                    self.save_metadata(game_id, *mid, LAUNCH_COMMAND, value)?
+        for item in &mut game.metadata {
+            let (mid, meta_type, value) = match item {
+                GameMetadata::Tag(mid, value) => (mid, TAG, value.clone()),
+                GameMetadata::LaunchCommand(mid, value) => (mid, LAUNCH_COMMAND, value.clone()),
+                GameMetadata::PersonalRating(mid, value) => {
+                    (mid, PERSONAL_RATING, format!("{:?}", value))
                 }
-                GameMetadata::PersonalRating(mid, value) => self.save_metadata(
-                    game_id,
-                    *mid,
-                    PERSONAL_RATING,
-                    format!("{:?}", value).as_str(),
-                )?,
-                GameMetadata::TimePlayed(mid, value) => {
-                    self.save_metadata(game_id, *mid, TIME_PLAYED, format!("{:?}", value).as_str())?
+                GameMetadata::TimePlayed(mid, value) => (mid, TIME_PLAYED, format!("{:?}", value)),
+                GameMetadata::WebsiteLink(mid, value) => {
+                    (mid, WEBSITE, serde_json::to_string(value)?)
                 }
-                GameMetadata::WebsiteLink(mid, value) => self.save_metadata(
-                    game_id,
-                    *mid,
-                    WEBSITE,
-                    serde_json::to_string(value)?.as_str(),
-                )?,
+            };
+            self.save_metadata(game_id, *mid, meta_type, &value)?;
+
+            // Record the id SQLite assigned to newly inserted metadata, so that saving
+            // this listing again updates the row instead of inserting a duplicate.
+            if mid.is_none() {
+                *mid = Some(self.conn.last_insert_rowid());
             }
         }
 
