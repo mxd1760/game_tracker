@@ -1,112 +1,247 @@
-use eframe::egui;
+//! The game data model. Kept free of UI code so it can be unit tested.
+
 use serde::{Deserialize, Serialize};
 
 pub type GameId = i64;
 pub type MetaId = i64;
 
-#[derive(PartialEq, Eq, Debug)]
+/// Highest value accepted for [`GameMetadata::PersonalRating`].
+pub const MAX_RATING: u8 = 10;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GameMetadata {
     Tag(Option<MetaId>, String),
     LaunchCommand(Option<MetaId>, String),
     PersonalRating(Option<MetaId>, u8),
+    /// Whole minutes played.
     TimePlayed(Option<MetaId>, u64),
     WebsiteLink(Option<MetaId>, WebLink),
+    /// A row this version can't interpret (unknown type, or a value that fails to
+    /// parse). Kept as-is so that saving the game never destroys data.
+    Unknown(Option<MetaId>, String, String),
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
 pub struct WebLink {
     pub(crate) name: String,
     pub(crate) url: String,
 }
+
 pub const WEBSITE: &str = "WEBSITE";
 pub const TIME_PLAYED: &str = "TIME_PLAYED";
 pub const PERSONAL_RATING: &str = "PERSONAL_RATING";
 pub const LAUNCH_COMMAND: &str = "LAUNCH_COMMAND";
 pub const TAG: &str = "TAG";
-pub const DELETE_SENTINAL: &str = "DELETE";
-
 
 impl GameMetadata {
+    /// Builds metadata from a database row. Never panics: anything unreadable
+    /// becomes [`GameMetadata::Unknown`].
     pub fn decode(t: &str, v: &str, id: MetaId) -> Self {
-        match t {
-            WEBSITE => GameMetadata::WebsiteLink(Some(id), serde_json::from_str(&v).unwrap()),
-            TIME_PLAYED => GameMetadata::TimePlayed(Some(id), v.parse::<u64>().unwrap()),
-            PERSONAL_RATING => GameMetadata::PersonalRating(Some(id), v.parse::<u8>().unwrap()),
-            LAUNCH_COMMAND => GameMetadata::LaunchCommand(Some(id), v.to_owned()),
-            _ => GameMetadata::Tag(Some(id), v.to_owned()),
+        let id = Some(id);
+        let decoded = match t {
+            WEBSITE => serde_json::from_str(v).ok().map(|l| GameMetadata::WebsiteLink(id, l)),
+            TIME_PLAYED => v.parse().ok().map(|m| GameMetadata::TimePlayed(id, m)),
+            PERSONAL_RATING => v.parse().ok().map(|r| GameMetadata::PersonalRating(id, r)),
+            LAUNCH_COMMAND => Some(GameMetadata::LaunchCommand(id, v.to_owned())),
+            TAG => Some(GameMetadata::Tag(id, v.to_owned())),
+            _ => None,
+        };
+        decoded.unwrap_or_else(|| GameMetadata::Unknown(id, t.to_owned(), v.to_owned()))
+    }
+
+    /// The `(type, value)` pair stored in the database.
+    pub fn encode(&self) -> serde_json::Result<(&str, String)> {
+        Ok(match self {
+            GameMetadata::Tag(_, v) => (TAG, v.clone()),
+            GameMetadata::LaunchCommand(_, v) => (LAUNCH_COMMAND, v.clone()),
+            GameMetadata::PersonalRating(_, v) => (PERSONAL_RATING, v.to_string()),
+            GameMetadata::TimePlayed(_, v) => (TIME_PLAYED, v.to_string()),
+            GameMetadata::WebsiteLink(_, v) => (WEBSITE, serde_json::to_string(v)?),
+            GameMetadata::Unknown(_, t, v) => (t.as_str(), v.clone()),
+        })
+    }
+
+    pub fn id(&self) -> Option<MetaId> {
+        match self {
+            GameMetadata::Tag(id, _)
+            | GameMetadata::LaunchCommand(id, _)
+            | GameMetadata::PersonalRating(id, _)
+            | GameMetadata::TimePlayed(id, _)
+            | GameMetadata::WebsiteLink(id, _)
+            | GameMetadata::Unknown(id, _, _) => *id,
         }
     }
 
-    pub fn draw_static(&self, ui: &mut egui::Ui) {
+    pub fn id_mut(&mut self) -> &mut Option<MetaId> {
         match self {
-            GameMetadata::Tag(_, tag) => ui.label(tag),
-            GameMetadata::LaunchCommand(_, cmd) => ui.label(cmd),
-            GameMetadata::PersonalRating(_, rating) => ui.label(rating.to_string()),
-            GameMetadata::TimePlayed(_, time) => ui.label(time.to_string()),
-            GameMetadata::WebsiteLink(_, web_link) => {
-                let out = ui.link(&web_link.name);
-                if out.clicked() {
-                    if let Err(err) = open::that(&web_link.url) {
-                        eprintln!("Failed to open link: {}", err);
-                    }
-                }
-                out
-            }
-        };
-    }
-    pub fn draw_edit(&mut self, ui: &mut egui::Ui) -> Option<&str> {
-        match self {
-            GameMetadata::Tag(_, tag) => {
-                let mut out = None;
-                ui.horizontal(|ui|{
-                    ui.text_edit_singleline(tag);
-                    if ui.button("x").clicked(){
-                        out = Some(DELETE_SENTINAL)
-                    }
-                });
-                out
-            }
-            GameMetadata::LaunchCommand(_, cmd) => {
-                ui.text_edit_singleline(cmd);
-                None
-            }
-            GameMetadata::PersonalRating(_, rating) => {
-                ui.add(egui::DragValue::new(rating));
-                None
-            }
-            GameMetadata::TimePlayed(_, time) => {
-                ui.add(egui::DragValue::new(time));
-                None
-            }
-            GameMetadata::WebsiteLink(_, web_link) => {
-                let mut out = None;
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut web_link.name);
-                    ui.text_edit_singleline(&mut web_link.url);
-                    if ui.button("x").clicked(){
-                        out = Some(DELETE_SENTINAL);
-                    }
-                });
-                out
-            }
+            GameMetadata::Tag(id, _)
+            | GameMetadata::LaunchCommand(id, _)
+            | GameMetadata::PersonalRating(id, _)
+            | GameMetadata::TimePlayed(id, _)
+            | GameMetadata::WebsiteLink(id, _)
+            | GameMetadata::Unknown(id, _, _) => id,
         }
     }
 }
 
-#[derive(Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct GameListing {
     pub title: String,
-    pub metadata: Vec<GameMetadata>, // platform:String,
-                                     // launch_command:Option<String>,
-                                     // personal_rating:u8,
-                                     // time_played: u128,
-                                     // tags:Vec<String>
+    pub metadata: Vec<GameMetadata>,
 }
 
 impl GameListing {
-    pub fn from_title_and_platform(title: String) -> Self {
+    pub fn from_title(title: String) -> Self {
         Self {
             title,
             ..Default::default()
         }
+    }
+
+    pub fn rating(&self) -> Option<u8> {
+        self.metadata.iter().find_map(|m| match m {
+            GameMetadata::PersonalRating(_, r) => Some(*r),
+            _ => None,
+        })
+    }
+
+    pub fn playtime_minutes(&self) -> Option<u64> {
+        self.metadata.iter().find_map(|m| match m {
+            GameMetadata::TimePlayed(_, t) => Some(*t),
+            _ => None,
+        })
+    }
+
+    pub fn launch_command(&self) -> Option<&str> {
+        self.metadata.iter().find_map(|m| match m {
+            GameMetadata::LaunchCommand(_, c) if !c.trim().is_empty() => Some(c.as_str()),
+            _ => None,
+        })
+    }
+
+    pub fn tags(&self) -> impl Iterator<Item = &str> {
+        self.metadata.iter().filter_map(|m| match m {
+            GameMetadata::Tag(_, t) => Some(t.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Cleans up user input before saving: trims text, drops empty tags, links
+    /// and launch commands, removes duplicate tags (ignoring case), names unnamed
+    /// links after their URL, and clamps the rating.
+    pub fn tidy(&mut self) {
+        self.title = self.title.trim().to_owned();
+        let mut seen_tags: Vec<String> = Vec::new();
+        self.metadata.retain_mut(|m| match m {
+            GameMetadata::Tag(_, t) => {
+                *t = t.trim().to_owned();
+                let key = t.to_lowercase();
+                if t.is_empty() || seen_tags.contains(&key) {
+                    return false;
+                }
+                seen_tags.push(key);
+                true
+            }
+            GameMetadata::LaunchCommand(_, c) => {
+                *c = c.trim().to_owned();
+                !c.is_empty()
+            }
+            GameMetadata::WebsiteLink(_, link) => {
+                link.name = link.name.trim().to_owned();
+                link.url = link.url.trim().to_owned();
+                if link.name.is_empty() {
+                    link.name = link.url.clone();
+                }
+                !link.url.is_empty()
+            }
+            GameMetadata::PersonalRating(_, r) => {
+                *r = (*r).min(MAX_RATING);
+                true
+            }
+            GameMetadata::TimePlayed(..) | GameMetadata::Unknown(..) => true,
+        });
+    }
+}
+
+/// Formats minutes as `"12h 05m"`, or `"45m"` under an hour.
+pub fn format_playtime(minutes: u64) -> String {
+    let (h, m) = (minutes / 60, minutes % 60);
+    if h == 0 {
+        format!("{m}m")
+    } else {
+        format!("{h}h {m:02}m")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_never_panics_on_bad_values() {
+        assert_eq!(
+            GameMetadata::decode(TIME_PLAYED, "lots", 1),
+            GameMetadata::Unknown(Some(1), TIME_PLAYED.into(), "lots".into())
+        );
+        assert_eq!(
+            GameMetadata::decode(PERSONAL_RATING, "300", 2),
+            GameMetadata::Unknown(Some(2), PERSONAL_RATING.into(), "300".into())
+        );
+        assert_eq!(
+            GameMetadata::decode(WEBSITE, "{not json", 3),
+            GameMetadata::Unknown(Some(3), WEBSITE.into(), "{not json".into())
+        );
+        assert_eq!(
+            GameMetadata::decode("FUTURE_TYPE", "x", 4),
+            GameMetadata::Unknown(Some(4), "FUTURE_TYPE".into(), "x".into())
+        );
+    }
+
+    #[test]
+    fn encode_decode_round_trip() {
+        let items = [
+            GameMetadata::Tag(Some(1), "rpg".into()),
+            GameMetadata::LaunchCommand(Some(2), "steam://rungameid/620".into()),
+            GameMetadata::PersonalRating(Some(3), 8),
+            GameMetadata::TimePlayed(Some(4), 125),
+            GameMetadata::WebsiteLink(Some(5), WebLink { name: "Wiki".into(), url: "https://x".into() }),
+            GameMetadata::Unknown(Some(6), "OTHER".into(), "kept".into()),
+        ];
+        for item in items {
+            let (t, v) = item.encode().unwrap();
+            assert_eq!(GameMetadata::decode(t, &v, item.id().unwrap()), item);
+        }
+    }
+
+    #[test]
+    fn tidy_cleans_user_input() {
+        let mut game = GameListing::from_title("  Portal  ".into());
+        game.metadata = vec![
+            GameMetadata::Tag(None, " Puzzle ".into()),
+            GameMetadata::Tag(None, "puzzle".into()),
+            GameMetadata::Tag(None, "   ".into()),
+            GameMetadata::LaunchCommand(None, "  ".into()),
+            GameMetadata::PersonalRating(None, 99),
+            GameMetadata::WebsiteLink(None, WebLink { name: "".into(), url: " https://a ".into() }),
+            GameMetadata::WebsiteLink(None, WebLink { name: "Empty".into(), url: "".into() }),
+        ];
+        game.tidy();
+        assert_eq!(game.title, "Portal");
+        assert_eq!(
+            game.metadata,
+            vec![
+                GameMetadata::Tag(None, "Puzzle".into()),
+                GameMetadata::PersonalRating(None, MAX_RATING),
+                GameMetadata::WebsiteLink(None, WebLink { name: "https://a".into(), url: "https://a".into() }),
+            ]
+        );
+    }
+
+    #[test]
+    fn playtime_formatting() {
+        assert_eq!(format_playtime(0), "0m");
+        assert_eq!(format_playtime(45), "45m");
+        assert_eq!(format_playtime(60), "1h 00m");
+        assert_eq!(format_playtime(725), "12h 05m");
     }
 }

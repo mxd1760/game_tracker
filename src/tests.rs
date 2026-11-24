@@ -1,20 +1,19 @@
 //! Integration tests for the game tracker application
 
-use std::collections::HashMap;
-
 use crate::{
+    adopt_legacy_database,
     game_listing::{GameId, GameListing, GameMetadata, MetaId, TAG, WebLink},
-    gt_repository::GTRepository,
+    gt_repository::{GTRepository, RepoError, SCHEMA_VERSION, backup_path, schema_version},
 };
 
 #[test]
 fn test_database_operations() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
     
     // Create a game
-    let mut game = GameListing::from_title_and_platform("Test Game".to_string());
+    let mut game = GameListing::from_title("Test Game".to_string());
     game.metadata.push(GameMetadata::Tag(None, "test".to_string()));
     game.metadata.push(GameMetadata::TimePlayed(None, 100));
     
@@ -37,13 +36,13 @@ fn test_database_operations() {
 fn test_multiple_games() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
     
     // Create multiple games
-    let mut game1 = GameListing::from_title_and_platform("Game 1".to_string());
+    let mut game1 = GameListing::from_title("Game 1".to_string());
     game1.metadata.push(GameMetadata::Tag(None, "tag1".to_string()));
     
-    let mut game2 = GameListing::from_title_and_platform("Game 2".to_string());
+    let mut game2 = GameListing::from_title("Game 2".to_string());
     game2.metadata.push(GameMetadata::Tag(None, "tag2".to_string()));
     
     // Save both games
@@ -68,10 +67,10 @@ fn test_multiple_games() {
 fn test_game_update() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
     
     // Create a game
-    let mut game = GameListing::from_title_and_platform("Original Game".to_string());
+    let mut game = GameListing::from_title("Original Game".to_string());
     game.metadata.push(GameMetadata::Tag(None, "original".to_string()));
     
     // Save the game
@@ -100,10 +99,10 @@ fn test_game_update() {
 fn test_game_deletion() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
     
     // Create a game
-    let mut game = GameListing::from_title_and_platform("Test Game".to_string());
+    let mut game = GameListing::from_title("Test Game".to_string());
     game.metadata.push(GameMetadata::Tag(None, "test".to_string()));
     
     // Save the game
@@ -122,7 +121,7 @@ fn test_game_deletion() {
 fn test_database_initialization() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
     
     // Verify that tables are created correctly
     let games_table_exists = repo.conn.query_row(
@@ -162,14 +161,14 @@ fn count_games_with_id(repo: &GTRepository, id: GameId) -> i64 {
 fn cannot_duplicate_game_id() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // Two new games always receive distinct ids
     let id = repo
-        .save_game(&mut GameListing::from_title_and_platform("Original".to_string()), None)
+        .save_game(&mut GameListing::from_title("Original".to_string()), None)
         .unwrap();
     let other_id = repo
-        .save_game(&mut GameListing::from_title_and_platform("Other".to_string()), None)
+        .save_game(&mut GameListing::from_title("Other".to_string()), None)
         .unwrap();
     assert_ne!(id, other_id);
 
@@ -181,7 +180,7 @@ fn cannot_duplicate_game_id() {
     assert!(is_constraint_violation(&result.unwrap_err()));
 
     // Saving through the repository with an existing id overwrites instead of duplicating
-    let mut replacement = GameListing::from_title_and_platform("Replacement".to_string());
+    let mut replacement = GameListing::from_title("Replacement".to_string());
     let saved_id = repo.save_game(&mut replacement, Some(id)).unwrap();
     assert_eq!(saved_id, id);
     assert_eq!(count_games_with_id(&repo, id), 1);
@@ -197,10 +196,10 @@ fn cannot_duplicate_game_id() {
 fn delete_missing_game() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // Save one game (with metadata) that must survive the delete
-    let mut game = GameListing::from_title_and_platform("Keep Me".to_string());
+    let mut game = GameListing::from_title("Keep Me".to_string());
     game.metadata.push(GameMetadata::Tag(None, "keep".to_string()));
     let id = repo.save_game(&mut game, None).unwrap();
 
@@ -221,13 +220,13 @@ fn delete_missing_game() {
 fn update_missing_game() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // Saving with an id that does not exist yet...
     let missing_id: GameId = 42;
     assert_eq!(count_games_with_id(&repo, missing_id), 0);
 
-    let mut game = GameListing::from_title_and_platform("Brand New".to_string());
+    let mut game = GameListing::from_title("Brand New".to_string());
     game.metadata.push(GameMetadata::Tag(None, "new".to_string()));
     let saved_id = repo.save_game(&mut game, Some(missing_id)).unwrap();
 
@@ -248,7 +247,7 @@ fn update_missing_game() {
 fn database_rejects_invalid_data() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // A NULL title violates `title TEXT NOT NULL`
     let result = repo
@@ -257,8 +256,7 @@ fn database_rejects_invalid_data() {
     assert!(is_constraint_violation(&result.unwrap_err()));
 
     // Metadata for a game that does not exist violates the foreign key.
-    // Note: init_repo never runs `PRAGMA foreign_keys = ON`; enforcement comes from
-    // rusqlite's "bundled" SQLite, which is compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1.
+    // (init_repo turns on `PRAGMA foreign_keys` explicitly.)
     let missing_game_id: GameId = 999;
     let result = repo.save_metadata(missing_game_id, None, TAG, "orphan");
     assert!(is_constraint_violation(&result.unwrap_err()));
@@ -280,10 +278,10 @@ fn database_rejects_invalid_data() {
 fn delete_cascades_metadata() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // Save a game with metadata
-    let mut game = GameListing::from_title_and_platform("Doomed".to_string());
+    let mut game = GameListing::from_title("Doomed".to_string());
     game.metadata.push(GameMetadata::Tag(None, "a".to_string()));
     game.metadata.push(GameMetadata::TimePlayed(None, 5));
     let id = repo.save_game(&mut game, None).unwrap();
@@ -304,10 +302,10 @@ fn delete_cascades_metadata() {
 fn metadata_round_trip() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // One item of every metadata variant
-    let mut game = GameListing::from_title_and_platform("Everything".to_string());
+    let mut game = GameListing::from_title("Everything".to_string());
     game.metadata.push(GameMetadata::Tag(None, "rpg".to_string()));
     game.metadata.push(GameMetadata::LaunchCommand(None, "run --fast".to_string()));
     game.metadata.push(GameMetadata::PersonalRating(None, 9));
@@ -333,14 +331,14 @@ fn metadata_round_trip() {
 fn remove_metadata_only_affects_owner() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    let repo = GTRepository::init_repo(db);
+    let repo = GTRepository::init_repo(db).unwrap();
 
     // Two games with one tag each
-    let mut game_a = GameListing::from_title_and_platform("A".to_string());
+    let mut game_a = GameListing::from_title("A".to_string());
     game_a.metadata.push(GameMetadata::Tag(None, "a".to_string()));
     let id_a = repo.save_game(&mut game_a, None).unwrap();
 
-    let mut game_b = GameListing::from_title_and_platform("B".to_string());
+    let mut game_b = GameListing::from_title("B".to_string());
     game_b.metadata.push(GameMetadata::Tag(None, "b".to_string()));
     let id_b = repo.save_game(&mut game_b, None).unwrap();
 
@@ -360,4 +358,168 @@ fn remove_metadata_only_affects_owner() {
     let games = repo.get_all_games().unwrap();
     assert!(games[&id_a].metadata.is_empty());
     assert_eq!(games[&id_b].metadata.len(), 1);
+}
+fn new_repo() -> GTRepository {
+    GTRepository::init_repo(rusqlite::Connection::open_in_memory().unwrap()).unwrap()
+}
+
+#[test]
+fn save_game_deletes_metadata_removed_from_the_listing() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Edited".to_string());
+    game.metadata.push(GameMetadata::Tag(None, "keep".to_string()));
+    game.metadata.push(GameMetadata::Tag(None, "drop".to_string()));
+    let id = repo.save_game(&mut game, None).unwrap();
+
+    game.metadata.remove(1);
+    game.metadata.push(GameMetadata::PersonalRating(None, 7));
+    repo.save_game(&mut game, Some(id)).unwrap();
+
+    let games = repo.get_all_games().unwrap();
+    assert_eq!(games[&id], game);
+    assert!(game.metadata.iter().all(|m| m.id().is_some()));
+}
+
+#[test]
+fn metadata_loads_in_insertion_order() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Ordered".to_string());
+    for tag in ["c", "a", "b"] {
+        game.metadata.push(GameMetadata::Tag(None, tag.to_string()));
+    }
+    let id = repo.save_game(&mut game, None).unwrap();
+    assert_eq!(repo.get_all_games().unwrap()[&id], game);
+}
+
+#[test]
+fn unreadable_rows_load_and_survive_a_save() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("Old".to_string()), None).unwrap();
+    repo.save_metadata(id, None, "TIME_PLAYED", "not a number").unwrap();
+    repo.save_metadata(id, None, "SOMETHING_NEW", "{}").unwrap();
+
+    let mut games = repo.get_all_games().unwrap();
+    let game = games.get_mut(&id).unwrap();
+    assert!(matches!(&game.metadata[0], GameMetadata::Unknown(Some(_), t, v) if t == "TIME_PLAYED" && v == "not a number"));
+    assert!(matches!(&game.metadata[1], GameMetadata::Unknown(Some(_), t, v) if t == "SOMETHING_NEW" && v == "{}"));
+
+    // Saving the game again writes them back unchanged.
+    repo.save_game(game, Some(id)).unwrap();
+    assert_eq!(&repo.get_all_games().unwrap()[&id], game);
+}
+
+#[test]
+fn failed_save_changes_nothing() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Atomic".to_string());
+    game.metadata.push(GameMetadata::Tag(None, "original".to_string()));
+    let id = repo.save_game(&mut game, None).unwrap();
+    let before = repo.get_all_games().unwrap();
+
+    // Make the metadata insert fail partway through the save.
+    repo.conn
+        .execute_batch(
+            "CREATE TRIGGER no_bad BEFORE INSERT ON metadata WHEN NEW.value = 'bad'
+             BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+        )
+        .unwrap();
+    let mut edited = game.clone();
+    edited.title = "Changed".to_string();
+    edited.metadata.clear();
+    edited.metadata.push(GameMetadata::Tag(None, "bad".to_string()));
+    assert!(repo.save_game(&mut edited, Some(id)).is_err());
+
+    assert_eq!(repo.get_all_games().unwrap(), before);
+    assert_eq!(edited.metadata[0].id(), None, "ids are only assigned on success");
+}
+
+#[test]
+fn add_games_inserts_all_in_one_go() {
+    let repo = new_repo();
+    let mut games = vec![
+        GameListing::from_title("One".to_string()),
+        GameListing::from_title("Two".to_string()),
+    ];
+    let ids = repo.add_games(&mut games).unwrap();
+    let loaded = repo.get_all_games().unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[&ids[0]].title, "One");
+    assert_eq!(loaded[&ids[1]].title, "Two");
+}
+
+#[test]
+fn new_database_gets_current_schema_version() {
+    let repo = new_repo();
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
+}
+
+#[test]
+fn unversioned_database_is_backed_up_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    {
+        // A database as written by the app before schema versioning.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+             CREATE TABLE metadata (id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL,
+                 type TEXT NOT NULL, value TEXT NOT NULL,
+                 FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE);
+             INSERT INTO games (id, title) VALUES (7, 'Legacy');
+             INSERT INTO metadata (game_id, type, value) VALUES (7, 'TAG', 'old');",
+        )
+        .unwrap();
+    }
+
+    let repo = GTRepository::open(&path).unwrap();
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
+    let games = repo.get_all_games().unwrap();
+    assert_eq!(games[&7].title, "Legacy");
+    assert!(matches!(&games[&7].metadata[..], [GameMetadata::Tag(Some(_), t)] if t == "old"));
+
+    let backup = GTRepository::open(&backup_path(&path, 0)).unwrap();
+    assert_eq!(backup.get_all_games().unwrap()[&7].title, "Legacy");
+}
+
+#[test]
+fn brand_new_file_is_not_backed_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested").join("games.db");
+    GTRepository::open(&path).unwrap();
+    assert!(path.exists());
+    assert!(!backup_path(&path, 0).exists());
+}
+
+#[test]
+fn newer_schema_is_refused_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 999;").unwrap();
+    }
+    let err = GTRepository::open(&path).err().unwrap();
+    assert!(matches!(err, RepoError::NewerSchema { found: 999, .. }));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(schema_version(&conn).unwrap(), 999);
+}
+
+#[test]
+fn legacy_database_is_copied_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("games.db");
+    let target = dir.path().join("data").join("games.db");
+
+    // Nothing to copy yet.
+    assert!(!adopt_legacy_database(&legacy, &target).unwrap());
+
+    std::fs::write(&legacy, b"old").unwrap();
+    assert!(adopt_legacy_database(&legacy, &target).unwrap());
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert!(legacy.exists(), "the original is left in place");
+
+    // An existing target is never overwritten.
+    std::fs::write(&legacy, b"newer").unwrap();
+    assert!(!adopt_legacy_database(&legacy, &target).unwrap());
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
 }
