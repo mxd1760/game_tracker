@@ -4,10 +4,13 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use jiff::{Timestamp, civil::Date};
+
 use crate::game_listing::{GameId, GameListing, GameMetadata, MetaId};
+use crate::sessions::{Session, SessionId, SessionSource, sort_newest_first};
 
 /// Schema version this build writes. Stored in SQLite's `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// `MIGRATIONS[i]` upgrades the schema from version `i` to `i + 1`.
 ///
@@ -29,6 +32,30 @@ const MIGRATIONS: &[&str] = &["
             ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS metadata_game_id ON metadata(game_id);
+", "
+    -- Version 2: play session logging (#43) and app settings.
+    CREATE TABLE sessions (
+        id INTEGER PRIMARY KEY,
+        game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+        played_on TEXT NOT NULL,                -- local date, YYYY-MM-DD
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        enjoyment INTEGER CHECK (enjoyment BETWEEN 1 AND 5),
+        note TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'manual',  -- 'manual' or 'timer'
+        logged_at INTEGER NOT NULL              -- unix seconds when first saved
+    );
+    CREATE INDEX sessions_game_id ON sessions(game_id);
+
+    -- Running session timers (opt-in). At most one per game.
+    CREATE TABLE timers (
+        game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+        started_at INTEGER NOT NULL             -- unix seconds
+    );
+
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
 "];
 
 #[derive(Debug)]
@@ -221,6 +248,173 @@ impl GTRepository {
                 (game_id, meta_type, value),
             )?;
         };
+        Ok(())
+    }
+
+    /// Every logged session, grouped by game, newest first.
+    pub fn get_all_sessions(&self) -> RepoResult<HashMap<GameId, Vec<Session>>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, game_id, played_on, minutes, enjoyment, note, source FROM sessions",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut sessions: HashMap<GameId, Vec<Session>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let played_on: String = row.get(2)?;
+            let played_on: Date = played_on.parse().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+            })?;
+            let session = Session {
+                id: Some(row.get(0)?),
+                game_id: row.get(1)?,
+                played_on,
+                minutes: row.get(3)?,
+                enjoyment: row.get(4)?,
+                note: row.get(5)?,
+                source: SessionSource::parse(&row.get::<_, String>(6)?),
+            };
+            sessions.entry(session.game_id).or_default().push(session);
+        }
+        for list in sessions.values_mut() {
+            sort_newest_first(list);
+        }
+        Ok(sessions)
+    }
+
+    /// Saves a session (inserting it if it has no id). In the same transaction it
+    /// can also save its game (`game`, e.g. with a gap the user filled in) and
+    /// stop the game's timer. All-or-nothing: on error nothing changes.
+    pub fn log_session(
+        &self,
+        session: &mut Session,
+        game: Option<&mut GameListing>,
+        stop_timer: bool,
+    ) -> RepoResult<SessionId> {
+        let tx = self.conn.unchecked_transaction()?;
+        let id = self.write_session_row(session)?;
+        let new_meta_ids = match &game {
+            Some(game) => self.save_game_rows(game, Some(session.game_id))?.1,
+            None => Vec::new(),
+        };
+        if stop_timer {
+            self.stop_timer(session.game_id)?;
+        }
+        tx.commit()?;
+        session.id = Some(id);
+        if let Some(game) = game {
+            apply_new_ids(game, new_meta_ids);
+        }
+        Ok(id)
+    }
+
+    /// Adds a new game and its first session together, so a session can be
+    /// logged for a game that isn't in the library yet. All-or-nothing. On
+    /// success `session.game_id`, `session.id` and the game's metadata ids are set.
+    pub fn log_session_for_new_game(
+        &self,
+        game: &mut GameListing,
+        session: &mut Session,
+    ) -> RepoResult<GameId> {
+        let tx = self.conn.unchecked_transaction()?;
+        let (game_id, new_meta_ids) = self.save_game_rows(game, None)?;
+        let session_id = self.write_session_row(&Session { game_id, ..session.clone() })?;
+        tx.commit()?;
+        apply_new_ids(game, new_meta_ids);
+        session.game_id = game_id;
+        session.id = Some(session_id);
+        Ok(game_id)
+    }
+
+    /// Inserts or updates one session row. Must run inside a transaction.
+    fn write_session_row(&self, session: &Session) -> RepoResult<SessionId> {
+        let played_on = session.played_on.to_string();
+        Ok(match session.id {
+            Some(id) => {
+                let changed = self.conn.execute(
+                    "UPDATE sessions SET game_id = ?2, played_on = ?3, minutes = ?4,
+                        enjoyment = ?5, note = ?6, source = ?7
+                     WHERE id = ?1",
+                    (
+                        id,
+                        session.game_id,
+                        &played_on,
+                        session.minutes,
+                        session.enjoyment,
+                        &session.note,
+                        session.source.as_str(),
+                    ),
+                )?;
+                if changed == 0 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows.into());
+                }
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO sessions
+                        (game_id, played_on, minutes, enjoyment, note, source, logged_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    (
+                        session.game_id,
+                        &played_on,
+                        session.minutes,
+                        session.enjoyment,
+                        &session.note,
+                        session.source.as_str(),
+                        Timestamp::now().as_second(),
+                    ),
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        })
+    }
+
+    pub fn remove_session(&self, id: SessionId) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM sessions WHERE id = ?1", (id,))?;
+        Ok(())
+    }
+
+    /// Running timers: game id -> when it was started.
+    pub fn get_timers(&self) -> RepoResult<HashMap<GameId, Timestamp>> {
+        let mut statement = self.conn.prepare("SELECT game_id, started_at FROM timers")?;
+        let mut rows = statement.query([])?;
+        let mut timers = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let started = Timestamp::from_second(row.get(1)?).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Integer, Box::new(e))
+            })?;
+            timers.insert(row.get(0)?, started);
+        }
+        Ok(timers)
+    }
+
+    /// Starts (or restarts) the timer for a game.
+    pub fn start_timer(&self, game_id: GameId, started_at: Timestamp) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO timers (game_id, started_at) VALUES (?1, ?2)
+             ON CONFLICT(game_id) DO UPDATE SET started_at = excluded.started_at",
+            (game_id, started_at.as_second()),
+        )?;
+        Ok(())
+    }
+
+    pub fn stop_timer(&self, game_id: GameId) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM timers WHERE game_id = ?1", (game_id,))?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", (key,), |r| r.get(0))
+            .optional()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )?;
         Ok(())
     }
 

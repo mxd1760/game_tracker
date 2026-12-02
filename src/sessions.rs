@@ -1,0 +1,339 @@
+//! Play sessions (issue #43): the model, per-game summaries, and the optional
+//! "fill a gap" question asked while logging. No UI or database code.
+//!
+//! Logging is meant to be manual and quick. A session timer exists only as an
+//! opt-in helper that pre-fills the duration; it never runs unless the user
+//! starts it.
+
+use jiff::{Timestamp, civil::Date};
+
+use crate::game_listing::{GameId, GameListing, GameMetadata, MAX_RATING};
+
+pub type SessionId = i64;
+
+/// Highest value for [`Session::enjoyment`].
+pub const MAX_ENJOYMENT: u8 = 5;
+
+/// How a session's duration was obtained. Stored so the data can be judged
+/// later (typed-in durations are estimates, timed ones are measured).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SessionSource {
+    #[default]
+    Manual,
+    Timer,
+}
+
+impl SessionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionSource::Manual => "manual",
+            SessionSource::Timer => "timer",
+        }
+    }
+
+    /// Unrecognised values read as `Manual` rather than failing.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "timer" => SessionSource::Timer,
+            _ => SessionSource::Manual,
+        }
+    }
+}
+
+/// One logged stretch of play.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Session {
+    /// `None` until saved.
+    pub id: Option<SessionId>,
+    pub game_id: GameId,
+    /// The (local) day the session was played.
+    pub played_on: Date,
+    /// Whole minutes. Always at least 1 once saved.
+    pub minutes: u32,
+    /// 1..=[`MAX_ENJOYMENT`]: how this session felt, if the user said.
+    pub enjoyment: Option<u8>,
+    pub note: String,
+    pub source: SessionSource,
+}
+
+impl Session {
+    pub fn new(game_id: GameId, played_on: Date) -> Self {
+        Self {
+            id: None,
+            game_id,
+            played_on,
+            minutes: 0,
+            enjoyment: None,
+            note: String::new(),
+            source: SessionSource::Manual,
+        }
+    }
+
+    /// Trims the note and clamps enjoyment (0 counts as "not given").
+    pub fn tidy(&mut self) {
+        self.note = self.note.trim().to_owned();
+        self.enjoyment = self.enjoyment.filter(|e| *e > 0).map(|e| e.min(MAX_ENJOYMENT));
+    }
+
+    /// Why this session can't be saved, if anything.
+    pub fn problem(&self, today: Date) -> Option<&'static str> {
+        if self.minutes == 0 {
+            Some("Enter how long you played.")
+        } else if self.played_on > today {
+            Some("The date can't be in the future.")
+        } else {
+            None
+        }
+    }
+}
+
+/// What a game's logged sessions add up to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SessionStats {
+    pub count: usize,
+    pub minutes: u64,
+    pub last_played: Option<Date>,
+}
+
+pub fn summarize(sessions: &[Session]) -> SessionStats {
+    SessionStats {
+        count: sessions.len(),
+        minutes: sessions.iter().map(|s| u64::from(s.minutes)).sum(),
+        last_played: sessions.iter().map(|s| s.played_on).max(),
+    }
+}
+
+/// Total playtime: the manually entered playtime (time played before logging
+/// began) plus all logged sessions. `None` if there's neither.
+pub fn total_playtime(game: &GameListing, stats: &SessionStats) -> Option<u64> {
+    match (game.playtime_minutes(), stats.count) {
+        (None, 0) => None,
+        (baseline, _) => Some(baseline.unwrap_or(0) + stats.minutes),
+    }
+}
+
+/// Puts sessions in display order: most recent day first, and within a day,
+/// the most recently logged first.
+pub fn sort_newest_first(sessions: &mut [Session]) {
+    sessions.sort_by(|a, b| b.played_on.cmp(&a.played_on).then(b.id.cmp(&a.id)));
+}
+
+/// e.g. "Wed, Dec 2, 2026".
+pub fn format_date(date: Date) -> String {
+    date.strftime("%a, %b %-d, %Y").to_string()
+}
+
+/// "today", "yesterday", "3 days ago", "in 2 days".
+pub fn relative_day(date: Date, today: Date) -> String {
+    let days = (today - date).get_days();
+    match days {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        -1 => "tomorrow".to_owned(),
+        d if d < 0 => format!("in {} days", -d),
+        d => format!("{d} days ago"),
+    }
+}
+
+/// Whole minutes from a timer's start until `now`, rounded to nearest and at
+/// least 1 (stopping a timer always proposes a loggable duration).
+pub fn timer_minutes(started: Timestamp, now: Timestamp) -> u32 {
+    let seconds = now.duration_since(started).as_secs().max(0);
+    u32::try_from((seconds + 30) / 60).unwrap_or(u32::MAX).max(1)
+}
+
+/// Elapsed time as "1:05:09" (or "5:09" under an hour).
+pub fn format_elapsed(started: Timestamp, now: Timestamp) -> String {
+    let s = now.duration_since(started).as_secs().max(0);
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// A detail the game is missing that the log form can offer to fill in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gap {
+    Rating,
+    Tags,
+    LaunchCommand,
+}
+
+/// Every gap the game has, in a fixed order.
+pub fn gaps(game: &GameListing) -> Vec<Gap> {
+    let mut gaps = Vec::new();
+    if game.rating().is_none() {
+        gaps.push(Gap::Rating);
+    }
+    if game.tags().next().is_none() {
+        gaps.push(Gap::Tags);
+    }
+    if game.launch_command().is_none() {
+        gaps.push(Gap::LaunchCommand);
+    }
+    gaps
+}
+
+/// The one gap to ask about this time. It rotates with the number of sessions
+/// already logged, so skipping a question doesn't mean seeing it every time.
+pub fn pick_gap(game: &GameListing, sessions_logged: usize) -> Option<Gap> {
+    let gaps = gaps(game);
+    (!gaps.is_empty()).then(|| gaps[sessions_logged % gaps.len()])
+}
+
+/// The user's answer to a [`Gap`]. Empty answers mean "skip".
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum GapAnswer {
+    Rating(Option<u8>),
+    /// Comma-separated.
+    Tags(String),
+    LaunchCommand(String),
+}
+
+impl GapAnswer {
+    pub fn blank(gap: Gap) -> Self {
+        match gap {
+            Gap::Rating => GapAnswer::Rating(None),
+            Gap::Tags => GapAnswer::Tags(String::new()),
+            Gap::LaunchCommand => GapAnswer::LaunchCommand(String::new()),
+        }
+    }
+
+    pub fn gap(&self) -> Gap {
+        match self {
+            GapAnswer::Rating(_) => Gap::Rating,
+            GapAnswer::Tags(_) => Gap::Tags,
+            GapAnswer::LaunchCommand(_) => Gap::LaunchCommand,
+        }
+    }
+
+    /// Adds the answer to `game`. Returns false if there was nothing to add.
+    pub fn apply(&self, game: &mut GameListing) -> bool {
+        let before = game.metadata.len();
+        match self {
+            GapAnswer::Rating(Some(r)) => {
+                game.metadata.push(GameMetadata::PersonalRating(None, (*r).min(MAX_RATING)))
+            }
+            GapAnswer::Rating(None) => {}
+            GapAnswer::Tags(text) => {
+                for tag in text.split(',') {
+                    game.metadata.push(GameMetadata::Tag(None, tag.to_owned()));
+                }
+            }
+            GapAnswer::LaunchCommand(cmd) => {
+                game.metadata.push(GameMetadata::LaunchCommand(None, cmd.clone()))
+            }
+        }
+        game.tidy();
+        game.metadata.len() > before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    fn session(day: i8, minutes: u32) -> Session {
+        Session { minutes, ..Session::new(1, date(2026, 12, day)) }
+    }
+
+    #[test]
+    fn summary_adds_up_sessions() {
+        assert_eq!(summarize(&[]), SessionStats::default());
+        let stats = summarize(&[session(3, 30), session(1, 45), session(2, 5)]);
+        assert_eq!(stats, SessionStats { count: 3, minutes: 80, last_played: Some(date(2026, 12, 3)) });
+    }
+
+    #[test]
+    fn total_playtime_is_baseline_plus_sessions() {
+        let mut game = GameListing::from_title("G".into());
+        assert_eq!(total_playtime(&game, &SessionStats::default()), None);
+        let stats = summarize(&[session(1, 30)]);
+        assert_eq!(total_playtime(&game, &stats), Some(30));
+        game.metadata.push(GameMetadata::TimePlayed(None, 100));
+        assert_eq!(total_playtime(&game, &SessionStats::default()), Some(100));
+        assert_eq!(total_playtime(&game, &stats), Some(130));
+    }
+
+    #[test]
+    fn sessions_sort_newest_first() {
+        let mut a = session(1, 1);
+        a.id = Some(1);
+        let mut b = session(2, 1);
+        b.id = Some(2);
+        let mut c = session(2, 1);
+        c.id = Some(3);
+        let mut list = vec![a.clone(), b.clone(), c.clone()];
+        sort_newest_first(&mut list);
+        assert_eq!(list, vec![c, b, a]);
+    }
+
+    #[test]
+    fn problems_and_tidying() {
+        let today = date(2026, 12, 2);
+        assert!(session(2, 0).problem(today).is_some());
+        assert!(session(3, 10).problem(today).is_some());
+        assert_eq!(session(2, 10).problem(today), None);
+
+        let mut s = session(1, 10);
+        s.note = "  boss fight \n".into();
+        s.enjoyment = Some(9);
+        s.tidy();
+        assert_eq!((s.note.as_str(), s.enjoyment), ("boss fight", Some(MAX_ENJOYMENT)));
+        s.enjoyment = Some(0);
+        s.tidy();
+        assert_eq!(s.enjoyment, None);
+    }
+
+    #[test]
+    fn gaps_rotate_and_disappear_when_filled() {
+        let mut game = GameListing::from_title("G".into());
+        assert_eq!(gaps(&game), vec![Gap::Rating, Gap::Tags, Gap::LaunchCommand]);
+        assert_eq!(pick_gap(&game, 0), Some(Gap::Rating));
+        assert_eq!(pick_gap(&game, 1), Some(Gap::Tags));
+        assert_eq!(pick_gap(&game, 5), Some(Gap::LaunchCommand));
+
+        game.metadata.push(GameMetadata::PersonalRating(None, 7));
+        game.metadata.push(GameMetadata::Tag(None, "rpg".into()));
+        game.metadata.push(GameMetadata::LaunchCommand(None, "x".into()));
+        assert_eq!(pick_gap(&game, 0), None);
+    }
+
+    #[test]
+    fn gap_answers_apply_tidily() {
+        let mut game = GameListing::from_title("G".into());
+        assert!(!GapAnswer::Rating(None).apply(&mut game));
+        assert!(!GapAnswer::Tags(" , ".into()).apply(&mut game));
+        assert!(!GapAnswer::LaunchCommand("  ".into()).apply(&mut game));
+        assert!(game.metadata.is_empty());
+
+        assert!(GapAnswer::Tags("RPG, rpg , co-op".into()).apply(&mut game));
+        assert_eq!(game.tags().collect::<Vec<_>>(), vec!["RPG", "co-op"]);
+        assert!(GapAnswer::Rating(Some(42)).apply(&mut game));
+        assert_eq!(game.rating(), Some(MAX_RATING));
+    }
+
+    #[test]
+    fn date_and_timer_formatting() {
+        let today = date(2026, 12, 2);
+        assert_eq!(format_date(today), "Wed, Dec 2, 2026");
+        assert_eq!(relative_day(today, today), "today");
+        assert_eq!(relative_day(date(2026, 12, 1), today), "yesterday");
+        assert_eq!(relative_day(date(2026, 11, 2), today), "30 days ago");
+        assert_eq!(relative_day(date(2026, 12, 4), today), "in 2 days");
+
+        let start = Timestamp::from_second(1_000_000).unwrap();
+        let at = |s: i64| Timestamp::from_second(1_000_000 + s).unwrap();
+        assert_eq!(timer_minutes(start, at(5)), 1, "never zero");
+        assert_eq!(timer_minutes(start, at(89)), 1);
+        assert_eq!(timer_minutes(start, at(90)), 2);
+        assert_eq!(timer_minutes(start, at(-50)), 1, "clock moved backwards");
+        assert_eq!(format_elapsed(start, at(309)), "5:09");
+        assert_eq!(format_elapsed(start, at(3909)), "1:05:09");
+    }
+
+    #[test]
+    fn unknown_source_reads_as_manual() {
+        assert_eq!(SessionSource::parse("timer"), SessionSource::Timer);
+        assert_eq!(SessionSource::parse("whatever"), SessionSource::Manual);
+    }
+}

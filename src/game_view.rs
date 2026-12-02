@@ -2,7 +2,10 @@
 
 use eframe::egui;
 
+use jiff::{Timestamp, civil::Date};
+
 use crate::game_listing::{GameListing, GameMetadata, MAX_RATING, WebLink, format_playtime};
+use crate::sessions::{SessionStats, format_date, format_elapsed, relative_day, total_playtime};
 
 /// Something the user asked for from the details view.
 pub enum DetailAction {
@@ -10,9 +13,28 @@ pub enum DetailAction {
     Edit,
     /// Show only games with this tag.
     FilterByTag(String),
+    LogSession,
+    StartTimer,
+    /// Stop the timer and open the log dialog with the measured time.
+    StopTimer,
 }
 
-pub fn show_details(ui: &mut egui::Ui, game: &GameListing) -> Option<DetailAction> {
+/// Session information shown alongside a game.
+pub struct SessionInfo {
+    pub stats: SessionStats,
+    /// When this game's timer was started, if it's running.
+    pub timer: Option<Timestamp>,
+    /// Whether the (opt-in) session timer is enabled in settings.
+    pub timer_enabled: bool,
+    pub today: Date,
+    pub now: Timestamp,
+}
+
+pub fn show_details(
+    ui: &mut egui::Ui,
+    game: &GameListing,
+    info: &SessionInfo,
+) -> Option<DetailAction> {
     let mut action = None;
 
     ui.horizontal(|ui| {
@@ -31,8 +53,33 @@ pub fn show_details(ui: &mut egui::Ui, game: &GameListing) -> Option<DetailActio
             {
                 action = Some(DetailAction::Play);
             }
+            if ui
+                .button(egui::RichText::new("📝 Log session").strong())
+                .on_hover_text("Record some time you spent playing this game")
+                .clicked()
+            {
+                action = Some(DetailAction::LogSession);
+            }
         });
     });
+
+    // The timer is opt-in, but a running one is always shown so it can be stopped.
+    if let Some(started) = info.timer {
+        ui.horizontal(|ui| {
+            ui.label(format!("⏱ {}", format_elapsed(started, info.now)))
+                .on_hover_text("Session timer running");
+            if ui.button("Stop & log").clicked() {
+                action = Some(DetailAction::StopTimer);
+            }
+        });
+    } else if info.timer_enabled
+        && ui
+            .small_button("⏱ Start timer")
+            .on_hover_text("Times this session so the log is filled in for you when you stop")
+            .clicked()
+    {
+        action = Some(DetailAction::StartTimer);
+    }
     ui.separator();
 
     egui::Grid::new("game_details").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
@@ -44,8 +91,30 @@ pub fn show_details(ui: &mut egui::Ui, game: &GameListing) -> Option<DetailActio
         ui.end_row();
 
         ui.label("Playtime");
-        match game.playtime_minutes() {
-            Some(m) => ui.label(format_playtime(m)),
+        match total_playtime(game, &info.stats) {
+            Some(total) => {
+                let baseline = game.playtime_minutes().unwrap_or(0);
+                let logged = info.stats.minutes;
+                let label = ui.label(format_playtime(total));
+                if baseline > 0 && logged > 0 {
+                    label.on_hover_text(format!(
+                        "{} entered earlier + {} logged",
+                        format_playtime(baseline),
+                        format_playtime(logged)
+                    ));
+                }
+            }
+            None => {
+                ui.weak("—");
+            }
+        };
+        ui.end_row();
+
+        ui.label("Last played");
+        match info.stats.last_played {
+            Some(day) => ui
+                .label(relative_day(day, info.today))
+                .on_hover_text(format_date(day)),
             None => ui.weak("—"),
         };
         ui.end_row();
@@ -139,7 +208,10 @@ pub fn edit_form(ui: &mut egui::Ui, draft: &mut GameListing) -> Option<EditActio
                 }
                 GameMetadata::TimePlayed(_, minutes) if !has.1 => {
                     has.1 = true;
-                    ui.label("Playtime");
+                    ui.label("Earlier playtime").on_hover_text(
+                        "Time played before you started logging sessions. \
+                         Logged sessions are added on top of this.",
+                    );
                     ui.horizontal(|ui| {
                         let (mut h, mut m) = (*minutes / 60, *minutes % 60);
                         ui.add(egui::DragValue::new(&mut h).suffix(" h"));
@@ -175,7 +247,7 @@ pub fn edit_form(ui: &mut egui::Ui, draft: &mut GameListing) -> Option<EditActio
                 if !has_rating && ui.button("+ Rating").clicked() {
                     draft.metadata.push(GameMetadata::PersonalRating(None, 0));
                 }
-                if !has_playtime && ui.button("+ Playtime").clicked() {
+                if !has_playtime && ui.button("+ Earlier playtime").clicked() {
                     draft.metadata.push(GameMetadata::TimePlayed(None, 0));
                 }
                 if !has_launch && ui.button("+ Launch command").clicked() {

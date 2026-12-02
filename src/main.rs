@@ -8,6 +8,8 @@ mod game_view;
 mod gt_repository;
 mod launch;
 mod library;
+mod session_view;
+mod sessions;
 use crate::{game_tracker_app::GameTrackerApp, gt_repository::GTRepository};
 
 #[cfg(test)]

@@ -523,3 +523,181 @@ fn legacy_database_is_copied_once() {
     assert!(!adopt_legacy_database(&legacy, &target).unwrap());
     assert_eq!(std::fs::read(&target).unwrap(), b"old");
 }
+
+// ---- Play sessions (#43) ----
+
+use crate::sessions::{Session, SessionSource};
+use jiff::{Timestamp, civil::date};
+
+fn session(game_id: GameId, minutes: u32) -> Session {
+    Session { minutes, ..Session::new(game_id, date(2026, 12, 1)) }
+}
+
+#[test]
+fn sessions_round_trip() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("Hades".to_string()), None).unwrap();
+    let mut first = session(id, 45);
+    first.enjoyment = Some(4);
+    first.note = "beat Meg".to_string();
+    first.source = SessionSource::Timer;
+    let mut second = Session { played_on: date(2026, 12, 2), ..session(id, 30) };
+    repo.log_session(&mut first, None, false).unwrap();
+    repo.log_session(&mut second, None, false).unwrap();
+    assert!(first.id.is_some() && second.id.is_some());
+
+    let loaded = repo.get_all_sessions().unwrap();
+    assert_eq!(loaded[&id], vec![second.clone(), first.clone()], "newest first");
+
+    // Editing updates in place.
+    second.minutes = 90;
+    repo.log_session(&mut second, None, false).unwrap();
+    assert_eq!(repo.get_all_sessions().unwrap()[&id][0].minutes, 90);
+
+    repo.remove_session(first.id.unwrap()).unwrap();
+    assert_eq!(repo.get_all_sessions().unwrap()[&id], vec![second]);
+}
+
+#[test]
+fn database_rejects_invalid_sessions() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("G".to_string()), None).unwrap();
+    assert!(repo.log_session(&mut session(id, 0), None, false).is_err(), "zero minutes");
+    let mut bad = session(id, 10);
+    bad.enjoyment = Some(9);
+    assert!(repo.log_session(&mut bad, None, false).is_err(), "enjoyment out of range");
+    assert!(repo.log_session(&mut session(id + 100, 10), None, false).is_err(), "unknown game");
+    let mut missing = session(id, 10);
+    missing.id = Some(12345);
+    assert!(repo.log_session(&mut missing, None, false).is_err(), "editing a deleted session");
+    assert!(repo.get_all_sessions().unwrap().is_empty());
+}
+
+#[test]
+fn logging_saves_the_gap_answer_and_stops_the_timer_together() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Celeste".to_string());
+    let id = repo.save_game(&mut game, None).unwrap();
+    repo.start_timer(id, Timestamp::from_second(1_000).unwrap()).unwrap();
+
+    game.metadata.push(GameMetadata::PersonalRating(None, 9));
+    let mut s = session(id, 20);
+    repo.log_session(&mut s, Some(&mut game), true).unwrap();
+    assert!(game.metadata[0].id().is_some(), "new metadata ids are written back");
+
+    assert_eq!(repo.get_all_games().unwrap()[&id].rating(), Some(9));
+    assert!(repo.get_timers().unwrap().is_empty());
+    assert_eq!(repo.get_all_sessions().unwrap()[&id].len(), 1);
+}
+
+#[test]
+fn failed_log_changes_nothing() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Atomic".to_string());
+    let id = repo.save_game(&mut game, None).unwrap();
+    let started = Timestamp::from_second(1_000).unwrap();
+    repo.start_timer(id, started).unwrap();
+
+    // The game update fails after the session row was written.
+    repo.conn
+        .execute_batch(
+            "CREATE TRIGGER no_bad BEFORE INSERT ON metadata WHEN NEW.value = 'bad'
+             BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+        )
+        .unwrap();
+    game.metadata.push(GameMetadata::Tag(None, "bad".to_string()));
+    let mut s = session(id, 20);
+    assert!(repo.log_session(&mut s, Some(&mut game), true).is_err());
+
+    assert_eq!(s.id, None);
+    assert!(repo.get_all_sessions().unwrap().is_empty());
+    assert_eq!(repo.get_timers().unwrap()[&id], started);
+    assert!(repo.get_all_games().unwrap()[&id].metadata.is_empty());
+}
+
+#[test]
+fn deleting_a_game_removes_its_sessions_and_timer() {
+    let repo = new_repo();
+    let keep = repo.save_game(&mut GameListing::from_title("Keep".to_string()), None).unwrap();
+    let gone = repo.save_game(&mut GameListing::from_title("Gone".to_string()), None).unwrap();
+    repo.log_session(&mut session(keep, 10), None, false).unwrap();
+    repo.log_session(&mut session(gone, 10), None, false).unwrap();
+    repo.start_timer(gone, Timestamp::now()).unwrap();
+
+    repo.remove_game(gone).unwrap();
+    let sessions = repo.get_all_sessions().unwrap();
+    assert!(sessions.contains_key(&keep) && !sessions.contains_key(&gone));
+    assert!(repo.get_timers().unwrap().is_empty());
+}
+
+#[test]
+fn timers_and_settings_persist() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("G".to_string()), None).unwrap();
+    let t1 = Timestamp::from_second(1_000).unwrap();
+    let t2 = Timestamp::from_second(2_000).unwrap();
+    repo.start_timer(id, t1).unwrap();
+    repo.start_timer(id, t2).unwrap();
+    assert_eq!(repo.get_timers().unwrap()[&id], t2, "restarting replaces the start time");
+    repo.stop_timer(id).unwrap();
+    assert!(repo.get_timers().unwrap().is_empty());
+
+    assert_eq!(repo.get_setting("session_timer_enabled").unwrap(), None);
+    repo.set_setting("session_timer_enabled", "true").unwrap();
+    repo.set_setting("session_timer_enabled", "false").unwrap();
+    assert_eq!(repo.get_setting("session_timer_enabled").unwrap().as_deref(), Some("false"));
+}
+
+#[test]
+fn version_1_database_upgrades_with_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    {
+        // A database as written by the schema-version-1 build.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+             CREATE TABLE metadata (id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL,
+                 type TEXT NOT NULL, value TEXT NOT NULL,
+                 FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE);
+             CREATE INDEX metadata_game_id ON metadata(game_id);
+             INSERT INTO games (id, title) VALUES (3, 'Outer Wilds');
+             INSERT INTO metadata (game_id, type, value) VALUES (3, 'TIME_PLAYED', '600');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+
+    let repo = GTRepository::open(&path).unwrap();
+    assert_eq!(schema_version(&repo.conn).unwrap(), 2);
+    assert_eq!(repo.get_all_games().unwrap()[&3].playtime_minutes(), Some(600));
+    repo.log_session(&mut session(3, 25), None, false).unwrap();
+
+    let backup = rusqlite::Connection::open(backup_path(&path, 1)).unwrap();
+    assert_eq!(schema_version(&backup).unwrap(), 1);
+}
+
+#[test]
+fn first_session_can_add_a_new_game() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Outer Wilds".to_string());
+    game.metadata.push(GameMetadata::PersonalRating(None, 10));
+    let mut s = session(0, 90);
+    let id = repo.log_session_for_new_game(&mut game, &mut s).unwrap();
+
+    assert_eq!(s.game_id, id);
+    assert!(s.id.is_some() && game.metadata[0].id().is_some());
+    assert_eq!(repo.get_all_games().unwrap()[&id], game);
+    assert_eq!(repo.get_all_sessions().unwrap()[&id], vec![s]);
+}
+
+#[test]
+fn failed_first_session_adds_no_game() {
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Nope".to_string());
+    // Zero minutes violates the sessions CHECK after the game row was written.
+    let mut s = session(0, 0);
+    assert!(repo.log_session_for_new_game(&mut game, &mut s).is_err());
+    assert!(repo.get_all_games().unwrap().is_empty());
+    assert_eq!((s.id, s.game_id), (None, 0));
+}
