@@ -152,21 +152,27 @@ pub fn format_elapsed(started: Timestamp, now: Timestamp) -> String {
 /// A detail the game is missing that the log form can offer to fill in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Gap {
+    Platform,
     Rating,
     Tags,
     LaunchCommand,
 }
 
-/// Every gap the game has, in a fixed order.
-pub fn gaps(game: &GameListing) -> Vec<Gap> {
+/// Every gap the game has, in a fixed order. A missing launch command only
+/// counts for games that can be launched from this PC (see
+/// `Platforms::is_launchable`).
+pub fn gaps(game: &GameListing, launchable: bool) -> Vec<Gap> {
     let mut gaps = Vec::new();
+    if game.platforms.is_empty() {
+        gaps.push(Gap::Platform);
+    }
     if game.rating().is_none() {
         gaps.push(Gap::Rating);
     }
     if game.tags().next().is_none() {
         gaps.push(Gap::Tags);
     }
-    if game.launch_command().is_none() {
+    if launchable && game.launch_command().is_none() {
         gaps.push(Gap::LaunchCommand);
     }
     gaps
@@ -174,14 +180,16 @@ pub fn gaps(game: &GameListing) -> Vec<Gap> {
 
 /// The one gap to ask about this time. It rotates with the number of sessions
 /// already logged, so skipping a question doesn't mean seeing it every time.
-pub fn pick_gap(game: &GameListing, sessions_logged: usize) -> Option<Gap> {
-    let gaps = gaps(game);
+pub fn pick_gap(game: &GameListing, launchable: bool, sessions_logged: usize) -> Option<Gap> {
+    let gaps = gaps(game, launchable);
     (!gaps.is_empty()).then(|| gaps[sessions_logged % gaps.len()])
 }
 
 /// The user's answer to a [`Gap`]. Empty answers mean "skip".
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GapAnswer {
+    /// Comma-separated platform names.
+    Platform(String),
     Rating(Option<u8>),
     /// Comma-separated.
     Tags(String),
@@ -191,6 +199,7 @@ pub enum GapAnswer {
 impl GapAnswer {
     pub fn blank(gap: Gap) -> Self {
         match gap {
+            Gap::Platform => GapAnswer::Platform(String::new()),
             Gap::Rating => GapAnswer::Rating(None),
             Gap::Tags => GapAnswer::Tags(String::new()),
             Gap::LaunchCommand => GapAnswer::LaunchCommand(String::new()),
@@ -199,6 +208,7 @@ impl GapAnswer {
 
     pub fn gap(&self) -> Gap {
         match self {
+            GapAnswer::Platform(_) => Gap::Platform,
             GapAnswer::Rating(_) => Gap::Rating,
             GapAnswer::Tags(_) => Gap::Tags,
             GapAnswer::LaunchCommand(_) => Gap::LaunchCommand,
@@ -207,8 +217,11 @@ impl GapAnswer {
 
     /// Adds the answer to `game`. Returns false if there was nothing to add.
     pub fn apply(&self, game: &mut GameListing) -> bool {
-        let before = game.metadata.len();
+        let before = (game.metadata.len(), game.platforms.len());
         match self {
+            GapAnswer::Platform(text) => {
+                game.platforms.extend(text.split(',').map(str::to_owned));
+            }
             GapAnswer::Rating(Some(r)) => {
                 game.metadata.push(GameMetadata::PersonalRating(None, (*r).min(MAX_RATING)))
             }
@@ -223,7 +236,7 @@ impl GapAnswer {
             }
         }
         game.tidy();
-        game.metadata.len() > before
+        (game.metadata.len(), game.platforms.len()) != before
     }
 }
 
@@ -287,15 +300,18 @@ mod tests {
     #[test]
     fn gaps_rotate_and_disappear_when_filled() {
         let mut game = GameListing::from_title("G".into());
-        assert_eq!(gaps(&game), vec![Gap::Rating, Gap::Tags, Gap::LaunchCommand]);
-        assert_eq!(pick_gap(&game, 0), Some(Gap::Rating));
-        assert_eq!(pick_gap(&game, 1), Some(Gap::Tags));
-        assert_eq!(pick_gap(&game, 5), Some(Gap::LaunchCommand));
+        assert_eq!(gaps(&game, true), vec![Gap::Platform, Gap::Rating, Gap::Tags, Gap::LaunchCommand]);
+        assert_eq!(pick_gap(&game, true, 0), Some(Gap::Platform));
+        assert_eq!(pick_gap(&game, true, 2), Some(Gap::Tags));
+        assert_eq!(pick_gap(&game, true, 7), Some(Gap::LaunchCommand));
+        // A console game is never asked for a launch command.
+        assert_eq!(gaps(&game, false), vec![Gap::Platform, Gap::Rating, Gap::Tags]);
 
+        game.platforms.push("Steam".into());
         game.metadata.push(GameMetadata::PersonalRating(None, 7));
         game.metadata.push(GameMetadata::Tag(None, "rpg".into()));
         game.metadata.push(GameMetadata::LaunchCommand(None, "x".into()));
-        assert_eq!(pick_gap(&game, 0), None);
+        assert_eq!(pick_gap(&game, true, 0), None);
     }
 
     #[test]
@@ -310,6 +326,10 @@ mod tests {
         assert_eq!(game.tags().collect::<Vec<_>>(), vec!["RPG", "co-op"]);
         assert!(GapAnswer::Rating(Some(42)).apply(&mut game));
         assert_eq!(game.rating(), Some(MAX_RATING));
+
+        assert!(!GapAnswer::Platform(" ,".into()).apply(&mut game));
+        assert!(GapAnswer::Platform("Switch, switch, Steam".into()).apply(&mut game));
+        assert_eq!(game.platforms, vec!["Switch", "Steam"]);
     }
 
     #[test]

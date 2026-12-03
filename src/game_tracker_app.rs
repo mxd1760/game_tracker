@@ -5,11 +5,13 @@ use eframe::egui;
 use jiff::{Timestamp, Zoned, civil::Date};
 
 use crate::{
-    game_listing::{GameId, GameListing},
+    game_listing::{GameId, GameListing, GameMetadata},
     game_view::{self, DetailAction, EditAction, SessionInfo},
     gt_repository::GTRepository,
     launch,
     library::{self, SortOrder},
+    platform_view::{self, PlatformAction, PlatformManager},
+    platforms::Platforms,
     session_view::{self, GamePicker, HistoryAction, LogAction, LogForm, PickedGame, PickerOptions},
     sessions::{self, GapAnswer, Session, SessionId, SessionStats},
 };
@@ -32,6 +34,11 @@ pub struct GameTrackerApp {
     /// A session awaiting a second click to delete.
     confirm_delete_session: Option<SessionId>,
     settings_open: bool,
+    /// Every platform the user has created (#47).
+    platforms: Platforms,
+    /// The platform being typed in the edit form.
+    platform_input: String,
+    platform_manager: PlatformManager,
     /// Ids shown in the list (filtered and sorted). Rebuilt by `refresh_list`.
     game_list: Vec<GameId>,
     filter_expression: String,
@@ -79,6 +86,10 @@ impl GameTrackerApp {
             errors.push(format!("Could not load timers: {e}"));
             HashMap::new()
         });
+        let platforms = repo.get_platforms().unwrap_or_else(|e| {
+            errors.push(format!("Could not load platforms: {e}"));
+            Platforms::default()
+        });
         let timer_enabled = match repo.get_setting(TIMER_SETTING) {
             Ok(value) => value.as_deref() == Some("true"),
             Err(e) => {
@@ -98,6 +109,9 @@ impl GameTrackerApp {
             log_form: None,
             confirm_delete_session: None,
             settings_open: false,
+            platforms,
+            platform_input: String::new(),
+            platform_manager: PlatformManager::default(),
             game_list: Vec::new(),
             filter_expression: String::new(),
             sort: SortOrder::default(),
@@ -119,6 +133,14 @@ impl GameTrackerApp {
             &self.filter_expression,
             self.sort,
         );
+    }
+
+    /// Reloads the platform list, e.g. after saving a game may have created one.
+    fn reload_platforms(&mut self) {
+        match self.repo.get_platforms() {
+            Ok(platforms) => self.platforms = platforms,
+            Err(e) => self.error(format!("Could not load platforms: {e}")),
+        }
     }
 
     fn today() -> Date {
@@ -192,7 +214,8 @@ impl GameTrackerApp {
         let gap = match &choice {
             PickedGame::Existing(id) => self.gap_question_for(*id),
             PickedGame::New(title) => {
-                sessions::pick_gap(&GameListing::from_title(title.clone()), 0).map(GapAnswer::blank)
+                sessions::pick_gap(&GameListing::from_title(title.clone()), true, 0)
+                    .map(GapAnswer::blank)
             }
         };
         let title = match &choice {
@@ -220,7 +243,7 @@ impl GameTrackerApp {
         }
         let game = self.games.get(&game_id)?;
         let logged = self.stats.get(&game_id).map_or(0, |s| s.count);
-        sessions::pick_gap(game, logged).map(GapAnswer::blank)
+        sessions::pick_gap(game, self.platforms.is_launchable(game), logged).map(GapAnswer::blank)
     }
 
     fn open_session_editor(&mut self, game_id: GameId, session_id: SessionId) {
@@ -281,6 +304,7 @@ impl GameTrackerApp {
                         message += &format!(" Added {}.", session_view::gap_label(gap));
                     }
                     self.games.insert(game_id, game);
+                    self.reload_platforms();
                 }
                 self.info(message);
                 self.update_stats(game_id);
@@ -313,6 +337,7 @@ impl GameTrackerApp {
                     crate::game_listing::format_playtime(u64::from(session.minutes))
                 ));
                 self.games.insert(game_id, game);
+                self.reload_platforms();
                 self.sessions.insert(game_id, vec![session]);
                 self.update_stats(game_id);
                 self.request(PendingAction::Select(Some(game_id)));
@@ -414,6 +439,7 @@ impl GameTrackerApp {
             Ok(_) => {
                 self.info(format!("Saved \"{}\".", draft.title));
                 self.games.insert(id, draft);
+                self.reload_platforms();
                 self.refresh_list();
                 true
             }
@@ -502,6 +528,13 @@ impl GameTrackerApp {
                     if ui.button("⚙ Settings").clicked() {
                         self.settings_open = true;
                     }
+                    if ui
+                        .button("Platforms")
+                        .on_hover_text("Add, rename or delete platforms, and say which can be launched from this PC")
+                        .clicked()
+                    {
+                        self.platform_manager.open = true;
+                    }
                 });
             });
         });
@@ -531,6 +564,108 @@ impl GameTrackerApp {
         }
     }
 
+    fn platform_window(&mut self, ctx: &egui::Context) {
+        let mut tags: Vec<String> = Vec::new();
+        for tag in self.games.values().flat_map(GameListing::tags) {
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                tags.push(tag.to_owned());
+            }
+        }
+        tags.sort_by_key(|t| t.to_lowercase());
+        let games = &self.games;
+        let Some(action) = platform_view::manager_window(
+            ctx,
+            &mut self.platform_manager,
+            &self.platforms,
+            |name| games.values().filter(|g| g.has_platform(name)).count(),
+            &tags,
+        ) else {
+            return;
+        };
+        self.apply_platform_action(action);
+    }
+
+    /// Saves a change made in the platform manager, then reloads games and
+    /// platforms. An open edit draft gets the same change, so saving it later
+    /// doesn't undo it.
+    fn apply_platform_action(&mut self, action: PlatformAction) {
+        let name_taken = |name: &str, id| self.platforms.find(name).is_some_and(|p| p.id != id);
+        let result = match &action {
+            PlatformAction::Add(name) if name_taken(name, -1) => {
+                Err(format!("There is already a platform called \"{name}\"."))
+            }
+            PlatformAction::Update(p) if name_taken(&p.name, p.id) => {
+                Err(format!("There is already a platform called \"{}\".", p.name))
+            }
+            PlatformAction::Add(name) => self
+                .repo
+                .add_platform(name)
+                .map(|_| format!("Added platform \"{name}\"."))
+                .map_err(|e| format!("Could not add the platform: {e}")),
+            PlatformAction::Update(p) => {
+                let old = self.platforms.0.iter().find(|o| o.id == p.id).map(|o| o.name.clone());
+                self.repo
+                    .update_platform(p)
+                    .map(|()| {
+                        if let (Some(draft), Some(old)) = (&mut self.draft, old) {
+                            for name in &mut draft.platforms {
+                                if name.eq_ignore_ascii_case(&old) {
+                                    *name = p.name.clone();
+                                }
+                            }
+                        }
+                        format!("Saved platform \"{}\".", p.name)
+                    })
+                    .map_err(|e| format!("Could not save the platform: {e}"))
+            }
+            PlatformAction::Delete(id) => {
+                let old = self.platforms.0.iter().find(|o| o.id == *id).map(|o| o.name.clone());
+                self.repo
+                    .remove_platform(*id)
+                    .map(|()| {
+                        let old = old.unwrap_or_default();
+                        if let Some(draft) = &mut self.draft {
+                            draft.platforms.retain(|n| !n.eq_ignore_ascii_case(&old));
+                        }
+                        format!("Deleted platform \"{old}\".")
+                    })
+                    .map_err(|e| format!("Could not delete the platform: {e}"))
+            }
+            PlatformAction::FromTag(tag) => self
+                .repo
+                .tag_to_platform(tag, tag)
+                .map(|moved| {
+                    if let Some(draft) = &mut self.draft {
+                        let before = draft.metadata.len();
+                        draft.metadata.retain(|m| {
+                            !matches!(m, GameMetadata::Tag(_, t) if t.trim().eq_ignore_ascii_case(tag.trim()))
+                        });
+                        if draft.metadata.len() != before && !draft.has_platform(tag) {
+                            draft.platforms.push(tag.clone());
+                        }
+                    }
+                    match moved {
+                        1 => format!("Moved 1 game from the tag \"{tag}\" to the platform."),
+                        n => format!("Moved {n} games from the tag \"{tag}\" to the platform."),
+                    }
+                })
+                .map_err(|e| format!("Could not convert the tag: {e}")),
+        };
+        match result {
+            Ok(message) => {
+                self.platform_manager.done(&action);
+                match self.repo.get_all_games() {
+                    Ok(games) => self.games = games,
+                    Err(e) => self.error(format!("Could not reload games: {e}")),
+                }
+                self.reload_platforms();
+                self.refresh_list();
+                self.info(message);
+            }
+            Err(message) => self.error(message),
+        }
+    }
+
     fn log_dialog(&mut self, ctx: &egui::Context) {
         let options = self
             .log_form
@@ -539,7 +674,7 @@ impl GameTrackerApp {
             .filter(|p| p.choice.is_none())
             .map(|p| self.picker_options(&p.query));
         let Some(form) = &mut self.log_form else { return };
-        match session_view::log_dialog(ctx, form, Self::today(), options.as_ref()) {
+        match session_view::log_dialog(ctx, form, Self::today(), options.as_ref(), &self.platforms) {
             Some(LogAction::Pick(choice)) => self.pick_game(choice),
             Some(LogAction::Save) => self.save_log(),
             Some(LogAction::Cancel) => self.log_form = None,
@@ -587,8 +722,9 @@ impl GameTrackerApp {
                     changed |= ui
                         .text_edit_singleline(&mut self.filter_expression)
                         .on_hover_text(
-                            "Words must all match the title. Use tag:name to match a tag \
-                             and | between alternatives, e.g.  tag:rpg | portal",
+                            "Words must all match the title. Use tag:name to match a tag, \
+                             platform:name for a platform, quotes around words with spaces, \
+                             and | between alternatives, e.g.  tag:rpg | platform:\"switch 2\"",
                         )
                         .changed();
                     if ui.button("Clear").clicked() {
@@ -650,7 +786,7 @@ impl GameTrackerApp {
             };
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(draft) = &mut self.draft {
-                    match game_view::edit_form(ui, draft) {
+                    match game_view::edit_form(ui, draft, &self.platforms, &mut self.platform_input) {
                         Some(EditAction::Save) => {
                             self.save_draft();
                         }
@@ -667,11 +803,18 @@ impl GameTrackerApp {
                         today,
                         now: Timestamp::now(),
                     };
-                    match game_view::show_details(ui, game, &info) {
+                    match game_view::show_details(ui, game, &info, &self.platforms) {
                         Some(DetailAction::Play) => self.play(id),
-                        Some(DetailAction::Edit) => self.draft = Some(game.clone()),
+                        Some(DetailAction::Edit) => {
+                            self.draft = Some(game.clone());
+                            self.platform_input.clear();
+                        }
                         Some(DetailAction::FilterByTag(tag)) => {
                             self.filter_expression = format!("tag:{tag}");
+                            self.refresh_list();
+                        }
+                        Some(DetailAction::FilterByPlatform(name)) => {
+                            self.filter_expression = library::platform_term(&name);
                             self.refresh_list();
                         }
                         Some(DetailAction::LogSession) => self.open_log_form(id, None),
@@ -846,6 +989,7 @@ impl eframe::App for GameTrackerApp {
         self.delete_window(&ctx);
         self.unsaved_window(&ctx);
         self.settings_window(&ctx);
+        self.platform_window(&ctx);
         self.log_dialog(&ctx);
 
         // Keep running timers ticking.

@@ -88,6 +88,9 @@ impl GameMetadata {
 pub struct GameListing {
     pub title: String,
     pub metadata: Vec<GameMetadata>,
+    /// Names of the platforms the game is on (#47), in the order they were added.
+    /// Stored in their own table; see `crate::platforms`.
+    pub platforms: Vec<String>,
 }
 
 impl GameListing {
@@ -126,11 +129,27 @@ impl GameListing {
         })
     }
 
-    /// Cleans up user input before saving: trims text, drops empty tags, links
-    /// and launch commands, removes duplicate tags (ignoring case), names unnamed
-    /// links after their URL, and clamps the rating.
+    /// True if the game is on this platform (ignoring case and surrounding spaces).
+    pub fn has_platform(&self, name: &str) -> bool {
+        let name = name.trim().to_lowercase();
+        self.platforms.iter().any(|p| p.trim().to_lowercase() == name)
+    }
+
+    /// Cleans up user input before saving: trims text, drops empty tags,
+    /// platforms, links and launch commands, removes duplicate tags and platforms
+    /// (ignoring case), names unnamed links after their URL, and clamps the rating.
     pub fn tidy(&mut self) {
         self.title = self.title.trim().to_owned();
+        let mut seen_platforms: Vec<String> = Vec::new();
+        self.platforms.retain_mut(|p| {
+            *p = p.trim().to_owned();
+            let key = p.to_lowercase();
+            if p.is_empty() || seen_platforms.contains(&key) {
+                return false;
+            }
+            seen_platforms.push(key);
+            true
+        });
         let mut seen_tags: Vec<String> = Vec::new();
         self.metadata.retain_mut(|m| match m {
             GameMetadata::Tag(_, t) => {
@@ -225,8 +244,10 @@ mod tests {
             GameMetadata::WebsiteLink(None, WebLink { name: "".into(), url: " https://a ".into() }),
             GameMetadata::WebsiteLink(None, WebLink { name: "Empty".into(), url: "".into() }),
         ];
+        game.platforms = vec![" Steam ".into(), "".into(), "steam".into(), "Switch".into()];
         game.tidy();
         assert_eq!(game.title, "Portal");
+        assert_eq!(game.platforms, vec!["Steam", "Switch"]);
         assert_eq!(
             game.metadata,
             vec![

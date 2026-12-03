@@ -4,6 +4,8 @@ use eframe::egui;
 use jiff::civil::Date;
 
 use crate::game_listing::{GameId, MAX_RATING, format_playtime};
+use crate::platform_view::append_suggestions;
+use crate::platforms::Platforms;
 use crate::sessions::{
     Gap, GapAnswer, MAX_ENJOYMENT, Session, SessionId, SessionSource, format_date, relative_day,
 };
@@ -94,12 +96,14 @@ pub enum LogAction {
 }
 
 /// Shows the log dialog as a modal. `today` bounds the date picker. `options`
-/// is needed while the picker is open (it has no choice yet).
+/// is needed while the picker is open (it has no choice yet). `platforms` are
+/// offered when the dialog asks where the game is played.
 pub fn log_dialog(
     ctx: &egui::Context,
     form: &mut LogForm,
     today: Date,
     options: Option<&PickerOptions>,
+    platforms: &Platforms,
 ) -> Option<LogAction> {
     let mut action = None;
     let editing = form.session.id.is_some();
@@ -190,7 +194,7 @@ pub fn log_dialog(
             ui.add_space(6.0);
             ui.separator();
             ui.weak("While you're here (optional):");
-            gap_question(ui, answer);
+            gap_question(ui, answer, platforms);
         }
 
         ui.add_space(8.0);
@@ -272,8 +276,18 @@ fn game_picker(
     picked
 }
 
-fn gap_question(ui: &mut egui::Ui, answer: &mut GapAnswer) {
+fn gap_question(ui: &mut egui::Ui, answer: &mut GapAnswer, platforms: &Platforms) {
     match answer {
+        GapAnswer::Platform(text) => {
+            ui.label("Where do you play it?");
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("e.g. Steam, Switch, Installed locally")
+                    .desired_width(f32::INFINITY),
+            )
+            .on_hover_text("Separate several platforms with commas.");
+            append_suggestions(ui, text, platforms);
+        }
         GapAnswer::Rating(rating) => {
             ui.label(format!("How would you rate this game overall, out of {MAX_RATING}?"));
             score_picker(ui, rating, MAX_RATING);
@@ -301,6 +315,7 @@ fn gap_question(ui: &mut egui::Ui, answer: &mut GapAnswer) {
 /// The question a [`Gap`] asks, for tooltips and messages.
 pub fn gap_label(gap: Gap) -> &'static str {
     match gap {
+        Gap::Platform => "platform",
         Gap::Rating => "rating",
         Gap::Tags => "tags",
         Gap::LaunchCommand => "launch command",

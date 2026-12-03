@@ -39,7 +39,8 @@ impl SortOrder {
 /// Returns the ids of the games matching `filter_expression`, sorted by `sort`.
 ///
 /// Syntax: space-separated terms must all match (AND); `|` separates
-/// alternatives (OR). A term matches the title, or with a `tag:` prefix, a tag.
+/// alternatives (OR). A term matches the title, or with a `tag:` prefix a tag,
+/// or with a `platform:` prefix a platform.
 /// Matching is case-insensitive and by substring. `stats` holds each game's
 /// logged sessions (games without any may be missing).
 pub fn filter_and_sort(
@@ -50,7 +51,7 @@ pub fn filter_and_sort(
 ) -> Vec<GameId> {
     let alternatives: Vec<Vec<String>> = filter_expression
         .split('|')
-        .map(|part| part.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
+        .map(split_terms)
         .filter(|terms| !terms.is_empty())
         .collect();
 
@@ -69,9 +70,45 @@ pub fn filter_and_sort(
 }
 
 fn matches_term(game: &GameListing, term: &str) -> bool {
-    match term.strip_prefix("tag:") {
-        Some(tag) => game.tags().any(|t| t.to_lowercase().contains(tag)),
-        None => game.title.to_lowercase().contains(term),
+    if let Some(tag) = term.strip_prefix("tag:") {
+        game.tags().any(|t| t.to_lowercase().contains(tag))
+    } else if let Some(platform) = term.strip_prefix("platform:") {
+        // Exact, so "Switch" doesn't also list "Switch 2" games.
+        game.platforms.iter().any(|p| p.to_lowercase() == platform)
+    } else {
+        game.title.to_lowercase().contains(term)
+    }
+}
+
+/// Splits one alternative into lowercase terms at whitespace, except inside
+/// double quotes: `platform:"switch 2" zelda` is two terms. Quotes are removed.
+fn split_terms(text: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    terms.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.extend(c.to_lowercase()),
+        }
+    }
+    if !current.is_empty() {
+        terms.push(current);
+    }
+    terms
+}
+
+/// The search term for games on this platform, quoted if the name has spaces.
+pub fn platform_term(name: &str) -> String {
+    if name.contains(char::is_whitespace) {
+        format!("platform:\"{name}\"")
+    } else {
+        format!("platform:{name}")
     }
 }
 
@@ -206,6 +243,20 @@ mod tests {
         assert_eq!(filter_and_sort(&lib, &HashMap::new(), "portal tag:coop", SortOrder::Title), vec![1]);
         assert_eq!(filter_and_sort(&lib, &HashMap::new(), "tag:rogue | celeste", SortOrder::Title), vec![4, 2]);
         assert_eq!(filter_and_sort(&lib, &HashMap::new(), "tag:nothing", SortOrder::Title), Vec::<GameId>::new());
+    }
+
+    #[test]
+    fn platform_terms() {
+        let mut lib = library();
+        lib.get_mut(&1).unwrap().platforms = vec!["Steam".into()];
+        lib.get_mut(&4).unwrap().platforms = vec!["Switch 2".into(), "Steam".into()];
+        let search = |q: &str| filter_and_sort(&lib, &HashMap::new(), q, SortOrder::Title);
+        assert_eq!(search("platform:steam"), vec![4, 1]);
+        assert_eq!(search("platform:switch"), Vec::<GameId>::new(), "exact, not substring");
+        assert_eq!(search("platform:\"SWITCH 2\" | hades"), vec![4, 2]);
+        assert_eq!(search(&platform_term("Switch 2")), vec![4]);
+        assert_eq!(platform_term("Steam"), "platform:Steam");
+        assert_eq!(search("\"portal 2\""), vec![1], "quotes work for titles too");
     }
 
     #[test]

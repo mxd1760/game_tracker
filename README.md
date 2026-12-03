@@ -28,3 +28,26 @@
 - what should wait for a version two
     - network connectivity (to chat with or compare games of friends)
     - plugins for adding specific tools either for individual games or custom behaviors
+
+# Using Game Tracker
+
+## Platforms
+
+A platform is where a game lives: a store, a console, or just "it's on this PC". Game Tracker doesn't come with a
+list of platforms. You create them as you go: type a name in a game's **Platforms** box (in Edit, or when the log
+dialog asks "Where do you play it?"), and from then on it's offered as a one-click choice for your other games.
+
+Some ideas, depending on how you think about your library:
+
+- **Stores and launchers:** Steam, GOG, Epic Games, itch.io, Xbox app
+- **Consoles:** Switch, Switch 2, PlayStation 5, Xbox Series X, Steam Deck
+- **Everything else:** Installed locally, Emulated, Browser, Mobile
+
+Use as few or as many as are useful to you. "Console" can be a single platform if you don't care which one.
+
+- A game can be on **several platforms**, for example if you own it on both Switch and Steam.
+- In **Platforms** (top bar) you can rename or delete platforms, and turn off **Launch from this PC** for consoles.
+  Games that are only on such platforms don't show the Play button or ask for a launch command.
+- If you already used tags for this, **Turn a tag into a platform** moves every game with that tag over in one step.
+- Search with `platform:steam`, or `platform:"switch 2"` for names with spaces. Clicking a platform on a game does
+  this for you.

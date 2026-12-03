@@ -5,6 +5,8 @@ use eframe::egui;
 use jiff::{Timestamp, civil::Date};
 
 use crate::game_listing::{GameListing, GameMetadata, MAX_RATING, WebLink, format_playtime};
+use crate::platform_view::platform_picker;
+use crate::platforms::Platforms;
 use crate::sessions::{SessionStats, format_date, format_elapsed, relative_day, total_playtime};
 
 /// Something the user asked for from the details view.
@@ -13,6 +15,8 @@ pub enum DetailAction {
     Edit,
     /// Show only games with this tag.
     FilterByTag(String),
+    /// Show only games on this platform.
+    FilterByPlatform(String),
     LogSession,
     StartTimer,
     /// Stop the timer and open the log dialog with the measured time.
@@ -34,8 +38,11 @@ pub fn show_details(
     ui: &mut egui::Ui,
     game: &GameListing,
     info: &SessionInfo,
+    platforms: &Platforms,
 ) -> Option<DetailAction> {
     let mut action = None;
+    // Console games get no Play button, unless one was set up anyway.
+    let show_play = game.launch_command().is_some() || platforms.is_launchable(game);
 
     ui.horizontal(|ui| {
         ui.heading(&game.title);
@@ -43,15 +50,17 @@ pub fn show_details(
             if ui.button("Edit").clicked() {
                 action = Some(DetailAction::Edit);
             }
-            let play = ui.add_enabled(
-                game.launch_command().is_some(),
-                egui::Button::new(egui::RichText::new("▶ Play").strong()),
-            );
-            if play
-                .on_disabled_hover_text("Add a launch command in Edit to play from here")
-                .clicked()
-            {
-                action = Some(DetailAction::Play);
+            if show_play {
+                let play = ui.add_enabled(
+                    game.launch_command().is_some(),
+                    egui::Button::new(egui::RichText::new("▶ Play").strong()),
+                );
+                if play
+                    .on_disabled_hover_text("Add a launch command in Edit to play from here")
+                    .clicked()
+                {
+                    action = Some(DetailAction::Play);
+                }
             }
             if ui
                 .button(egui::RichText::new("📝 Log session").strong())
@@ -83,6 +92,20 @@ pub fn show_details(
     ui.separator();
 
     egui::Grid::new("game_details").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+        ui.label("Platforms");
+        if game.platforms.is_empty() {
+            ui.weak("—");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for name in &game.platforms {
+                    if ui.small_button(name).on_hover_text("Show games on this platform").clicked() {
+                        action = Some(DetailAction::FilterByPlatform(name.clone()));
+                    }
+                }
+            });
+        }
+        ui.end_row();
+
         ui.label("Rating");
         match game.rating() {
             Some(r) => ui.label(format!("{r} / {MAX_RATING}")),
@@ -186,7 +209,13 @@ pub enum EditAction {
     Delete,
 }
 
-pub fn edit_form(ui: &mut egui::Ui, draft: &mut GameListing) -> Option<EditAction> {
+/// `platform_input` holds the platform being typed, between frames.
+pub fn edit_form(
+    ui: &mut egui::Ui,
+    draft: &mut GameListing,
+    platforms: &Platforms,
+    platform_input: &mut String,
+) -> Option<EditAction> {
     let mut action = None;
     let mut remove: Option<usize> = None;
 
@@ -195,6 +224,14 @@ pub fn edit_form(ui: &mut egui::Ui, draft: &mut GameListing) -> Option<EditActio
         ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY));
     });
     ui.separator();
+
+    ui.label("Platforms").on_hover_text(
+        "Where you play it: a store, a console, or \"Installed locally\". \
+         A game can be on several.",
+    );
+    platform_picker(ui, draft, platforms, platform_input);
+    ui.add_space(8.0);
+    let launchable = platforms.is_launchable(draft);
 
     egui::Grid::new("game_edit").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
         // Single-valued fields: one row each, or an "add" button when absent.
@@ -241,7 +278,7 @@ pub fn edit_form(ui: &mut egui::Ui, draft: &mut GameListing) -> Option<EditActio
             ui.end_row();
         }
         let (has_rating, has_playtime, has_launch) = has;
-        if !(has_rating && has_playtime && has_launch) {
+        if !(has_rating && has_playtime && (has_launch || !launchable)) {
             ui.label("");
             ui.horizontal(|ui| {
                 if !has_rating && ui.button("+ Rating").clicked() {
@@ -250,7 +287,8 @@ pub fn edit_form(ui: &mut egui::Ui, draft: &mut GameListing) -> Option<EditActio
                 if !has_playtime && ui.button("+ Earlier playtime").clicked() {
                     draft.metadata.push(GameMetadata::TimePlayed(None, 0));
                 }
-                if !has_launch && ui.button("+ Launch command").clicked() {
+                // Hidden for console games (an existing command is still shown).
+                if !has_launch && launchable && ui.button("+ Launch command").clicked() {
                     draft.metadata.push(GameMetadata::LaunchCommand(None, String::new()));
                 }
             });

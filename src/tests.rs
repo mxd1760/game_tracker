@@ -669,7 +669,7 @@ fn version_1_database_upgrades_with_backup() {
     }
 
     let repo = GTRepository::open(&path).unwrap();
-    assert_eq!(schema_version(&repo.conn).unwrap(), 2);
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
     assert_eq!(repo.get_all_games().unwrap()[&3].playtime_minutes(), Some(600));
     repo.log_session(&mut session(3, 25), None, false).unwrap();
 
@@ -700,4 +700,128 @@ fn failed_first_session_adds_no_game() {
     assert!(repo.log_session_for_new_game(&mut game, &mut s).is_err());
     assert!(repo.get_all_games().unwrap().is_empty());
     assert_eq!((s.id, s.game_id), (None, 0));
+}
+
+// ---- Platforms (#47) ----
+
+use crate::platforms::Platform;
+
+fn on(title: &str, platforms: &[&str]) -> GameListing {
+    GameListing {
+        platforms: platforms.iter().map(|p| (*p).to_string()).collect(),
+        ..GameListing::from_title(title.to_string())
+    }
+}
+
+#[test]
+fn platforms_are_created_on_save_and_reused_ignoring_case() {
+    let repo = new_repo();
+    let mut a = on("Zelda", &["Switch", "Steam"]);
+    let a_id = repo.save_game(&mut a, None).unwrap();
+    let mut b = on("Hades", &["steam", "STEAM"]);
+    let b_id = repo.save_game(&mut b, None).unwrap();
+    assert_eq!(b.platforms, vec!["Steam"], "existing spelling, no duplicates");
+
+    let names: Vec<String> = repo.get_platforms().unwrap().0.into_iter().map(|p| p.name).collect();
+    assert_eq!(names, vec!["Steam", "Switch"]);
+    let games = repo.get_all_games().unwrap();
+    assert_eq!(games[&a_id].platforms, vec!["Switch", "Steam"], "order kept");
+    assert_eq!(games[&b_id], b);
+
+    // Removing a platform from a game unlinks it but keeps the platform.
+    a.platforms.retain(|p| p != "Switch");
+    repo.save_game(&mut a, Some(a_id)).unwrap();
+    assert_eq!(repo.get_all_games().unwrap()[&a_id].platforms, vec!["Steam"]);
+    assert_eq!(repo.get_platforms().unwrap().0.len(), 2);
+}
+
+#[test]
+fn renaming_and_deleting_platforms() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut on("Zelda", &["Switch"]), None).unwrap();
+    repo.add_platform("Steam").unwrap();
+    assert!(repo.add_platform("steam").is_err(), "names are unique ignoring case");
+
+    let switch = repo.get_platforms().unwrap().find("switch").unwrap().clone();
+    assert!(switch.launchable, "new platforms default to launchable");
+    let renamed = Platform { name: "Switch 2".to_string(), launchable: false, ..switch.clone() };
+    repo.update_platform(&renamed).unwrap();
+    assert_eq!(repo.get_all_games().unwrap()[&id].platforms, vec!["Switch 2"]);
+    assert!(!repo.get_platforms().unwrap().find("Switch 2").unwrap().launchable);
+    assert!(
+        repo.update_platform(&Platform { name: "STEAM".to_string(), ..renamed.clone() }).is_err(),
+        "can't rename onto another platform"
+    );
+
+    repo.remove_platform(switch.id).unwrap();
+    let games = repo.get_all_games().unwrap();
+    assert!(games[&id].platforms.is_empty(), "the game stays, unlinked");
+}
+
+#[test]
+fn deleting_a_game_unlinks_its_platforms() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut on("Zelda", &["Switch"]), None).unwrap();
+    repo.remove_game(id).unwrap();
+    let links: i64 =
+        repo.conn.query_row("SELECT COUNT(*) FROM game_platforms", [], |r| r.get(0)).unwrap();
+    assert_eq!(links, 0);
+}
+
+#[test]
+fn a_tag_can_become_a_platform() {
+    let repo = new_repo();
+    let mut a = GameListing::from_title("Zelda".to_string());
+    a.metadata.push(GameMetadata::Tag(None, "Switch".to_string()));
+    a.metadata.push(GameMetadata::Tag(None, "adventure".to_string()));
+    let a_id = repo.save_game(&mut a, None).unwrap();
+    let mut b = on("Mario", &["Switch"]);
+    b.metadata.push(GameMetadata::Tag(None, " switch ".to_string()));
+    let b_id = repo.save_game(&mut b, None).unwrap();
+    let c_id = repo.save_game(&mut on("Hades", &[]), None).unwrap();
+
+    assert_eq!(repo.tag_to_platform("switch", "Switch").unwrap(), 2);
+    let games = repo.get_all_games().unwrap();
+    assert_eq!(games[&a_id].platforms, vec!["Switch"]);
+    assert_eq!(games[&a_id].tags().collect::<Vec<_>>(), vec!["adventure"]);
+    assert_eq!(games[&b_id].platforms, vec!["Switch"], "already on it: not duplicated");
+    assert_eq!(games[&b_id].tags().count(), 0);
+    assert!(games[&c_id].platforms.is_empty());
+}
+
+#[test]
+fn version_2_database_upgrades_to_platforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let repo = GTRepository::init_repo(conn).unwrap();
+        repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        // Pretend it was written by the version-2 build.
+        repo.conn
+            .execute_batch("DROP TABLE game_platforms; DROP TABLE platforms; PRAGMA user_version = 2;")
+            .unwrap();
+    }
+    let repo = GTRepository::open(&path).unwrap();
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
+    let id = *repo.get_all_games().unwrap().keys().next().unwrap();
+    repo.save_game(&mut on("Celeste", &["Steam"]), Some(id)).unwrap();
+    assert_eq!(repo.get_all_games().unwrap()[&id].platforms, vec!["Steam"]);
+    assert!(backup_path(&path, 2).exists());
+}
+
+#[test]
+fn failed_save_keeps_new_platforms_out() {
+    let repo = new_repo();
+    repo.conn
+        .execute_batch(
+            "CREATE TRIGGER no_bad BEFORE INSERT ON metadata WHEN NEW.value = 'bad'
+             BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+        )
+        .unwrap();
+    let mut game = on("G", &["Brand new"]);
+    game.metadata.push(GameMetadata::Tag(None, "bad".to_string()));
+    assert!(repo.save_game(&mut game, None).is_err());
+    assert!(repo.get_platforms().unwrap().0.is_empty());
+    assert!(repo.get_all_games().unwrap().is_empty());
 }

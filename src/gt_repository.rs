@@ -6,11 +6,12 @@ use rusqlite::Connection;
 
 use jiff::{Timestamp, civil::Date};
 
-use crate::game_listing::{GameId, GameListing, GameMetadata, MetaId};
+use crate::game_listing::{GameId, GameListing, GameMetadata, MetaId, TAG};
+use crate::platforms::{Platform, PlatformId, Platforms};
 use crate::sessions::{Session, SessionId, SessionSource, sort_newest_first};
 
 /// Schema version this build writes. Stored in SQLite's `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// `MIGRATIONS[i]` upgrades the schema from version `i` to `i + 1`.
 ///
@@ -56,6 +57,19 @@ const MIGRATIONS: &[&str] = &["
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     );
+", "
+    -- Version 3: user-defined platforms (#47). Names are unique ignoring case.
+    CREATE TABLE platforms (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (trim(name) <> ''),
+        launchable INTEGER NOT NULL DEFAULT 1   -- can be started from this PC
+    );
+    CREATE TABLE game_platforms (
+        game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+        platform_id INTEGER NOT NULL REFERENCES platforms(id) ON DELETE CASCADE,
+        PRIMARY KEY (game_id, platform_id)
+    );
+    CREATE INDEX game_platforms_platform_id ON game_platforms(platform_id);
 "];
 
 #[derive(Debug)]
@@ -150,19 +164,33 @@ impl GTRepository {
                 game.metadata.push(GameMetadata::decode(&t, &v, meta_id));
             }
         }
+
+        let mut statement = self.conn.prepare(
+            "SELECT gp.game_id, p.name
+             FROM game_platforms gp JOIN platforms p ON p.id = gp.platform_id
+             ORDER BY gp.rowid",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Some(game) = games.get_mut(&row.get(0)?) {
+                game.platforms.push(row.get(1)?);
+            }
+        }
         Ok(games)
     }
 
     /// Inserts (`id == None`) or replaces (`id == Some`) a game. Its metadata rows
     /// are made to match `game.metadata` exactly: rows no longer in the list are
     /// deleted. Ids of newly inserted metadata are written back into `game`.
+    /// Platforms are linked by name: an existing platform is reused (ignoring
+    /// case, and `game.platforms` is updated to its stored spelling), and a new
+    /// name creates a platform.
     /// All-or-nothing: on error the database is unchanged.
     pub fn save_game(&self, game: &mut GameListing, id: Option<GameId>) -> RepoResult<GameId> {
         let tx = self.conn.unchecked_transaction()?;
-        let (game_id, new_ids) = self.save_game_rows(game, id)?;
+        let saved = self.save_game_rows(game, id)?;
         tx.commit()?;
-        apply_new_ids(game, new_ids);
-        Ok(game_id)
+        Ok(saved.apply_to(game))
     }
 
     /// Inserts several new games in one transaction and returns their ids.
@@ -173,21 +201,12 @@ impl GTRepository {
             results.push(self.save_game_rows(game, None)?);
         }
         tx.commit()?;
-        let mut ids = Vec::with_capacity(games.len());
-        for (game, (id, new_ids)) in games.iter_mut().zip(results) {
-            apply_new_ids(game, new_ids);
-            ids.push(id);
-        }
-        Ok(ids)
+        Ok(games.iter_mut().zip(results).map(|(game, saved)| saved.apply_to(game)).collect())
     }
 
-    /// Writes one game's rows. Must run inside a transaction. Returns the game id
-    /// and, for each metadata item that had no id, the id it was given.
-    fn save_game_rows(
-        &self,
-        game: &GameListing,
-        id: Option<GameId>,
-    ) -> RepoResult<(GameId, Vec<(usize, MetaId)>)> {
+    /// Writes one game's rows. Must run inside a transaction. Returns what the
+    /// caller must copy back into `game` once the transaction commits.
+    fn save_game_rows(&self, game: &GameListing, id: Option<GameId>) -> RepoResult<SavedRows> {
         let game_id = match id {
             Some(id) => {
                 self.conn.execute(
@@ -223,7 +242,94 @@ impl GTRepository {
                 new_ids.push((i, self.conn.last_insert_rowid()));
             }
         }
-        Ok((game_id, new_ids))
+
+        // Re-link platforms, in the listing's order.
+        self.conn.execute("DELETE FROM game_platforms WHERE game_id = ?1", [game_id])?;
+        let mut platforms = Vec::with_capacity(game.platforms.len());
+        for name in &game.platforms {
+            let (platform_id, stored_name) = self.platform_named(name)?;
+            self.conn.execute(
+                "INSERT OR IGNORE INTO game_platforms (game_id, platform_id) VALUES (?1, ?2)",
+                (game_id, platform_id),
+            )?;
+            if !platforms.contains(&stored_name) {
+                platforms.push(stored_name);
+            }
+        }
+        Ok(SavedRows { game_id, new_meta_ids: new_ids, platforms })
+    }
+
+    /// The platform with this name (ignoring case), created if it doesn't exist.
+    /// Returns its id and stored name.
+    fn platform_named(&self, name: &str) -> RepoResult<(PlatformId, String)> {
+        let name = name.trim();
+        self.conn
+            .execute("INSERT INTO platforms (name) VALUES (?1) ON CONFLICT(name) DO NOTHING", [name])?;
+        Ok(self.conn.query_row(
+            "SELECT id, name FROM platforms WHERE name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Every platform, sorted by name.
+    pub fn get_platforms(&self) -> RepoResult<Platforms> {
+        let mut statement =
+            self.conn.prepare("SELECT id, name, launchable FROM platforms ORDER BY name")?;
+        let platforms = statement
+            .query_map([], |r| Ok(Platform { id: r.get(0)?, name: r.get(1)?, launchable: r.get(2)? }))?
+            .collect::<Result<_, _>>()?;
+        Ok(Platforms(platforms))
+    }
+
+    /// Creates a platform no game uses yet. Fails if the name is taken.
+    pub fn add_platform(&self, name: &str) -> RepoResult<PlatformId> {
+        self.conn.execute("INSERT INTO platforms (name) VALUES (?1)", [name.trim()])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Renames a platform and sets its launch flag. Fails if another platform
+    /// already has the name.
+    pub fn update_platform(&self, platform: &Platform) -> RepoResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE platforms SET name = ?2, launchable = ?3 WHERE id = ?1",
+            (platform.id, platform.name.trim(), platform.launchable),
+        )?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
+    }
+
+    /// Deletes a platform. Games keep everything else; they're only unlinked.
+    pub fn remove_platform(&self, id: PlatformId) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM platforms WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Turns a tag into a platform: every game tagged `tag` (ignoring case) is
+    /// put on the platform `platform_name` (created if needed) and loses the tag.
+    /// All-or-nothing. Returns how many games were moved.
+    pub fn tag_to_platform(&self, tag: &str, platform_name: &str) -> RepoResult<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let (platform_id, _) = self.platform_named(platform_name)?;
+        // Tags are compared like `GameListing::tidy` does: trimmed, ignoring case.
+        let tagged = "type = ?1 AND lower(trim(value)) = lower(trim(?2))";
+        let games: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(DISTINCT game_id) FROM metadata WHERE {tagged}"),
+            (TAG, tag),
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            &format!(
+                "INSERT OR IGNORE INTO game_platforms (game_id, platform_id)
+                 SELECT DISTINCT game_id, ?3 FROM metadata WHERE {tagged}"
+            ),
+            (TAG, tag, platform_id),
+        )?;
+        self.conn.execute(&format!("DELETE FROM metadata WHERE {tagged}"), (TAG, tag))?;
+        tx.commit()?;
+        Ok(games as usize)
     }
 
     pub fn save_metadata(
@@ -291,17 +397,17 @@ impl GTRepository {
     ) -> RepoResult<SessionId> {
         let tx = self.conn.unchecked_transaction()?;
         let id = self.write_session_row(session)?;
-        let new_meta_ids = match &game {
-            Some(game) => self.save_game_rows(game, Some(session.game_id))?.1,
-            None => Vec::new(),
+        let saved = match &game {
+            Some(game) => Some(self.save_game_rows(game, Some(session.game_id))?),
+            None => None,
         };
         if stop_timer {
             self.stop_timer(session.game_id)?;
         }
         tx.commit()?;
         session.id = Some(id);
-        if let Some(game) = game {
-            apply_new_ids(game, new_meta_ids);
+        if let (Some(game), Some(saved)) = (game, saved) {
+            saved.apply_to(game);
         }
         Ok(id)
     }
@@ -315,10 +421,11 @@ impl GTRepository {
         session: &mut Session,
     ) -> RepoResult<GameId> {
         let tx = self.conn.unchecked_transaction()?;
-        let (game_id, new_meta_ids) = self.save_game_rows(game, None)?;
+        let saved = self.save_game_rows(game, None)?;
+        let game_id = saved.game_id;
         let session_id = self.write_session_row(&Session { game_id, ..session.clone() })?;
         tx.commit()?;
-        apply_new_ids(game, new_meta_ids);
+        saved.apply_to(game);
         session.game_id = game_id;
         session.id = Some(session_id);
         Ok(game_id)
@@ -432,9 +539,23 @@ impl GTRepository {
     }
 }
 
-fn apply_new_ids(game: &mut GameListing, new_ids: Vec<(usize, MetaId)>) {
-    for (i, meta_id) in new_ids {
-        *game.metadata[i].id_mut() = Some(meta_id);
+/// What saving a game's rows assigned, applied to the in-memory game only once
+/// the transaction has committed.
+struct SavedRows {
+    game_id: GameId,
+    /// For each metadata item that had no id: its index and new id.
+    new_meta_ids: Vec<(usize, MetaId)>,
+    /// The game's platforms as stored (existing platforms keep their spelling).
+    platforms: Vec<String>,
+}
+
+impl SavedRows {
+    fn apply_to(self, game: &mut GameListing) -> GameId {
+        for (i, meta_id) in self.new_meta_ids {
+            *game.metadata[i].id_mut() = Some(meta_id);
+        }
+        game.platforms = self.platforms;
+        self.game_id
     }
 }
 
