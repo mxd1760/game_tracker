@@ -5,6 +5,7 @@ use eframe::egui;
 
 use crate::game_listing::GameListing;
 use crate::platforms::{Platform, PlatformId, Platforms};
+use crate::suggest_view::name_input;
 
 /// At most this many existing platforms are offered as buttons at once.
 const SHOWN_SUGGESTIONS: usize = 10;
@@ -37,45 +38,13 @@ pub fn platform_picker(
         game.platforms.remove(i);
     }
 
-    let mut add: Option<String> = None;
-    ui.horizontal(|ui| {
-        let edit = ui.add(
-            egui::TextEdit::singleline(input)
-                .hint_text("Type a platform, e.g. Steam")
-                .desired_width(200.0),
-        );
-        let typed = input.trim();
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let can_add = !typed.is_empty() && !game.has_platform(typed);
-        let label = match catalog.find(typed) {
-            Some(_) => "Add",
-            None => "Add new",
-        };
-        if ui.add_enabled(can_add, egui::Button::new(label)).clicked() || (enter && can_add) {
-            // Reuse the existing spelling if there is one.
-            add = Some(catalog.find(typed).map_or_else(|| typed.to_owned(), |p| p.name.clone()));
-            if enter {
-                edit.request_focus();
-            }
-        }
-    });
-
-    let suggestions = catalog.suggestions(game, input);
-    if !suggestions.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            for name in suggestions.into_iter().take(SHOWN_SUGGESTIONS) {
-                if ui.small_button(format!("+ {name}")).clicked() {
-                    add = Some(name.to_owned());
-                }
-            }
-        });
-    } else if catalog.0.is_empty() {
+    let available = catalog.available(game);
+    let added = name_input(ui, "platform_input", input, "Type a platform, e.g. Steam", &available);
+    if catalog.0.is_empty() {
         ui.weak("Platforms you add are offered here for your other games.");
     }
-
-    if let Some(name) = add {
+    if let Some(name) = added.filter(|n| !game.has_platform(n)) {
         game.platforms.push(name);
-        input.clear();
     }
 }
 

@@ -103,6 +103,104 @@ fn split_terms(text: &str) -> Vec<String> {
     terms
 }
 
+/// Every tag in the library, most used first (ties by name). Tags differing
+/// only in case count as one, spelled as first seen.
+pub fn tags_by_use(games: &HashMap<GameId, GameListing>) -> Vec<String> {
+    let mut ids: Vec<&GameId> = games.keys().collect();
+    ids.sort(); // oldest game first, so "first seen" is stable
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for id in ids {
+        for tag in games[id].tags() {
+            match counts.iter_mut().find(|(t, _)| t.to_lowercase() == tag.to_lowercase()) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((tag.to_owned(), 1)),
+            }
+        }
+    }
+    counts.sort_by_key(|(t, n)| (Reverse(*n), t.to_lowercase()));
+    counts.into_iter().map(|(t, _)| t).collect()
+}
+
+/// The names that match what's been typed so far, best first, keeping the
+/// given order within each group: names starting with `query`, then names with
+/// a word starting with it, then names containing it anywhere. Ignores case.
+/// An empty query matches everything.
+pub fn rank_matches<'a>(names: &[&'a str], query: &str) -> Vec<&'a str> {
+    let query = query.trim().to_lowercase();
+    let rank = |name: &str| {
+        let name = name.to_lowercase();
+        if name.starts_with(&query) {
+            Some(0)
+        } else if name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&query)) {
+            Some(1)
+        } else if name.contains(&query) {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut ranked: Vec<(usize, &str)> =
+        names.iter().filter_map(|n| rank(n).map(|r| (r, *n))).collect();
+    ranked.sort_by_key(|(r, _)| *r); // stable: keeps the given order within a rank
+    ranked.into_iter().map(|(_, n)| n).collect()
+}
+
+/// The kind of name a search term is being completed with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TermKind {
+    Tag,
+    Platform,
+}
+
+impl TermKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            TermKind::Tag => "tag:",
+            TermKind::Platform => "platform:",
+        }
+    }
+}
+
+/// A `tag:` or `platform:` term being typed at the end of a search.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PartialTerm {
+    pub kind: TermKind,
+    /// Byte offset where the term starts in the search text.
+    pub start: usize,
+    /// What's typed after the prefix so far, without quotes.
+    pub typed: String,
+}
+
+/// Finds the `tag:`/`platform:` term at the end of `expression`, if one is
+/// being typed. A finished term (followed by a space) doesn't count.
+pub fn partial_term(expression: &str) -> Option<PartialTerm> {
+    let mut start = 0;
+    let mut quoted = false;
+    for (i, c) in expression.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && (c.is_whitespace() || c == '|') {
+            start = i + c.len_utf8();
+        }
+    }
+    let term = &expression[start..];
+    let lower = term.to_lowercase();
+    [TermKind::Tag, TermKind::Platform].into_iter().find_map(|kind| {
+        lower.starts_with(kind.prefix()).then(|| PartialTerm {
+            kind,
+            start,
+            typed: term[kind.prefix().len()..].replace('"', ""),
+        })
+    })
+}
+
+/// Replaces the partial term with the full `name` (quoted if it has spaces),
+/// followed by a space ready for the next term.
+pub fn complete_term(expression: &str, term: &PartialTerm, name: &str) -> String {
+    let name = if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.to_owned() };
+    format!("{}{}{name} ", &expression[..term.start], term.kind.prefix())
+}
+
 /// The search term for games on this platform, quoted if the name has spaces.
 pub fn platform_term(name: &str) -> String {
     if name.contains(char::is_whitespace) {
@@ -257,6 +355,43 @@ mod tests {
         assert_eq!(search(&platform_term("Switch 2")), vec![4]);
         assert_eq!(platform_term("Steam"), "platform:Steam");
         assert_eq!(search("\"portal 2\""), vec![1], "quotes work for titles too");
+    }
+
+    #[test]
+    fn tags_are_ranked_by_use() {
+        let mut lib = library();
+        lib.insert(5, game("Hollow Knight", &["Platformer", "metroidvania"], None, None));
+        // Celeste (4) has "platformer"; Hollow Knight's "Platformer" is the same tag.
+        assert_eq!(
+            tags_by_use(&lib),
+            vec!["platformer", "puzzle", "action", "coop", "metroidvania", "roguelike"]
+        );
+    }
+
+    #[test]
+    fn matches_rank_prefix_then_word_then_substring() {
+        let names = ["co-op", "platformer", "puzzle platformer", "space", "Pixel art"];
+        assert_eq!(rank_matches(&names, "p"), vec!["platformer", "puzzle platformer", "Pixel art", "co-op", "space"]);
+        assert_eq!(rank_matches(&names, "PLAT"), vec!["platformer", "puzzle platformer"]);
+        assert_eq!(rank_matches(&names, "art"), vec!["Pixel art"]);
+        assert_eq!(rank_matches(&names, ""), names.to_vec());
+        assert!(rank_matches(&names, "zzz").is_empty());
+    }
+
+    #[test]
+    fn search_terms_can_be_completed() {
+        let t = partial_term("portal tag:pl").unwrap();
+        assert_eq!((t.kind, t.start, t.typed.as_str()), (TermKind::Tag, 7, "pl"));
+        assert_eq!(complete_term("portal tag:pl", &t, "platformer"), "portal tag:platformer ");
+
+        let t = partial_term("hades|Platform:\"switch").unwrap();
+        assert_eq!((t.kind, t.typed.as_str()), (TermKind::Platform, "switch"));
+        assert_eq!(complete_term("hades|Platform:\"switch", &t, "Switch 2"), "hades|platform:\"Switch 2\" ");
+        assert_eq!(partial_term("tag:").map(|t| t.typed), Some(String::new()));
+
+        assert_eq!(partial_term("tag:rpg "), None, "finished");
+        assert_eq!(partial_term("portal"), None);
+        assert_eq!(partial_term(""), None);
     }
 
     #[test]

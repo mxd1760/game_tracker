@@ -37,13 +37,11 @@ impl Platforms {
             || game.platforms.iter().any(|name| self.find(name).is_none_or(|p| p.launchable))
     }
 
-    /// Existing platform names the game doesn't have yet that contain `query`
-    /// (ignoring case), for suggestions while typing.
-    pub fn suggestions<'a>(&'a self, game: &GameListing, query: &str) -> Vec<&'a str> {
-        let query = query.trim().to_lowercase();
+    /// Platform names the game isn't on yet, for suggestions while typing.
+    pub fn available<'a>(&'a self, game: &GameListing) -> Vec<&'a str> {
         self.0
             .iter()
-            .filter(|p| !game.has_platform(&p.name) && p.name.to_lowercase().contains(&query))
+            .filter(|p| !game.has_platform(&p.name))
             .map(|p| p.name.as_str())
             .collect()
     }
@@ -81,8 +79,8 @@ mod tests {
     #[test]
     fn suggestions_skip_platforms_the_game_has() {
         let c = catalog();
-        assert_eq!(c.suggestions(&game_on(&[]), ""), vec!["Steam", "Switch", "Switch 2"]);
-        assert_eq!(c.suggestions(&game_on(&["SWITCH"]), "sw"), vec!["Switch 2"]);
+        assert_eq!(c.available(&game_on(&[])), vec!["Steam", "Switch", "Switch 2"]);
+        assert_eq!(c.available(&game_on(&["SWITCH"])), vec!["Steam", "Switch 2"]);
         assert_eq!(c.find(" switch 2 ").map(|p| p.id), Some(3));
     }
 }

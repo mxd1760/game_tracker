@@ -6,14 +6,15 @@ use jiff::{Timestamp, Zoned, civil::Date};
 
 use crate::{
     game_listing::{GameId, GameListing, GameMetadata},
-    game_view::{self, DetailAction, EditAction, SessionInfo},
+    game_view::{self, DetailAction, EditAction, EditInputs, SessionInfo},
     gt_repository::GTRepository,
     launch,
-    library::{self, SortOrder},
+    library::{self, SortOrder, TermKind},
     platform_view::{self, PlatformAction, PlatformManager},
     platforms::Platforms,
     session_view::{self, GamePicker, HistoryAction, LogAction, LogForm, PickedGame, PickerOptions},
     sessions::{self, GapAnswer, Session, SessionId, SessionStats},
+    suggest_view,
 };
 
 /// Settings key for the opt-in session timer.
@@ -36,8 +37,10 @@ pub struct GameTrackerApp {
     settings_open: bool,
     /// Every platform the user has created (#47).
     platforms: Platforms,
-    /// The platform being typed in the edit form.
-    platform_input: String,
+    /// Text being typed in the edit form's tag and platform boxes.
+    edit_inputs: EditInputs,
+    /// Every tag in the library, most used first. Rebuilt by `refresh_list`.
+    tags: Vec<String>,
     platform_manager: PlatformManager,
     /// Ids shown in the list (filtered and sorted). Rebuilt by `refresh_list`.
     game_list: Vec<GameId>,
@@ -110,7 +113,8 @@ impl GameTrackerApp {
             confirm_delete_session: None,
             settings_open: false,
             platforms,
-            platform_input: String::new(),
+            edit_inputs: EditInputs::default(),
+            tags: Vec::new(),
             platform_manager: PlatformManager::default(),
             game_list: Vec::new(),
             filter_expression: String::new(),
@@ -126,6 +130,8 @@ impl GameTrackerApp {
         app
     }
 
+    /// Re-filters and re-sorts the list. Call after games change: it also
+    /// rebuilds the tag list used for suggestions.
     fn refresh_list(&mut self) {
         self.game_list = library::filter_and_sort(
             &self.games,
@@ -133,6 +139,7 @@ impl GameTrackerApp {
             &self.filter_expression,
             self.sort,
         );
+        self.tags = library::tags_by_use(&self.games);
     }
 
     /// Reloads the platform list, e.g. after saving a game may have created one.
@@ -565,12 +572,7 @@ impl GameTrackerApp {
     }
 
     fn platform_window(&mut self, ctx: &egui::Context) {
-        let mut tags: Vec<String> = Vec::new();
-        for tag in self.games.values().flat_map(GameListing::tags) {
-            if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
-                tags.push(tag.to_owned());
-            }
-        }
+        let mut tags = self.tags.clone();
         tags.sort_by_key(|t| t.to_lowercase());
         let games = &self.games;
         let Some(action) = platform_view::manager_window(
@@ -717,21 +719,69 @@ impl GameTrackerApp {
             // .max_size(500.0)
             .show(ui, |ui| {
                 let mut changed = false;
+                // Names matching a tag:/platform: term being typed (#49).
+                let partial = library::partial_term(&self.filter_expression);
+                let matches: Vec<&str> = match &partial {
+                    Some(term) => {
+                        let names: Vec<&str> = match term.kind {
+                            TermKind::Tag => self.tags.iter().map(String::as_str).collect(),
+                            TermKind::Platform => {
+                                self.platforms.0.iter().map(|p| p.name.as_str()).collect()
+                            }
+                        };
+                        library::rank_matches(&names, &term.typed)
+                    }
+                    None => Vec::new(),
+                };
+                let completion =
+                    partial.as_ref().and_then(|t| suggest_view::completion(&t.typed, &matches));
+                let mut complete_with: Option<String> = None;
+                let mut search_id = None;
                 ui.horizontal(|ui| {
                     ui.label("Search:");
-                    changed |= ui
-                        .text_edit_singleline(&mut self.filter_expression)
+                    let search = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.filter_expression)
+                                .id_salt("search")
+                                // Keep Tab only while there's something to complete.
+                                .lock_focus(completion.is_some()),
+                        )
                         .on_hover_text(
                             "Words must all match the title. Use tag:name to match a tag, \
                              platform:name for a platform, quotes around words with spaces, \
-                             and | between alternatives, e.g.  tag:rpg | platform:\"switch 2\"",
-                        )
-                        .changed();
+                             and | between alternatives, e.g.  tag:rpg | platform:\"switch 2\"\n\
+                             Typing tag: or platform: suggests names; Tab completes.",
+                        );
+                    changed |= search.changed();
+                    search_id = Some(search.id);
+                    if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+                        complete_with = completion.map(str::to_owned);
+                    }
                     if ui.button("Clear").clicked() {
                         self.filter_expression.clear();
                         changed = true;
                     }
                 });
+                // Hidden once the term is exactly the only match.
+                let finished = matches.len() == 1
+                    && partial.as_ref().is_some_and(|t| matches[0].eq_ignore_ascii_case(t.typed.trim()));
+                if partial.is_some() && !matches.is_empty() && !finished {
+                    ui.horizontal_wrapped(|ui| {
+                        for name in matches.iter().take(6) {
+                            if ui.small_button(*name).clicked() {
+                                complete_with = Some((*name).to_owned());
+                            }
+                        }
+                    });
+                }
+                if let (Some(term), Some(name)) = (&partial, complete_with) {
+                    self.filter_expression = library::complete_term(&self.filter_expression, term, &name);
+                    if let Some(id) = search_id {
+                        suggest_view::cursor_to_end(ui.ctx(), id, &self.filter_expression);
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    changed = true;
+                }
                 ui.horizontal(|ui| {
                     ui.label("Sort:");
                     egui::ComboBox::from_id_salt("sort")
@@ -786,7 +836,7 @@ impl GameTrackerApp {
             };
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(draft) = &mut self.draft {
-                    match game_view::edit_form(ui, draft, &self.platforms, &mut self.platform_input) {
+                    match game_view::edit_form(ui, draft, &self.platforms, &self.tags, &mut self.edit_inputs) {
                         Some(EditAction::Save) => {
                             self.save_draft();
                         }
@@ -807,7 +857,7 @@ impl GameTrackerApp {
                         Some(DetailAction::Play) => self.play(id),
                         Some(DetailAction::Edit) => {
                             self.draft = Some(game.clone());
-                            self.platform_input.clear();
+                            self.edit_inputs = EditInputs::default();
                         }
                         Some(DetailAction::FilterByTag(tag)) => {
                             self.filter_expression = format!("tag:{tag}");

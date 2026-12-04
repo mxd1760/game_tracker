@@ -7,6 +7,13 @@ use jiff::{Timestamp, civil::Date};
 use crate::game_listing::{GameListing, GameMetadata, MAX_RATING, WebLink, format_playtime};
 use crate::platform_view::platform_picker;
 use crate::platforms::Platforms;
+use crate::suggest_view::name_input;
+
+/// True if the game has this tag, ignoring case and surrounding spaces.
+fn has_tag(game: &GameListing, tag: &str) -> bool {
+    let tag = tag.trim().to_lowercase();
+    game.tags().any(|t| t.trim().to_lowercase() == tag)
+}
 use crate::sessions::{SessionStats, format_date, format_elapsed, relative_day, total_playtime};
 
 /// Something the user asked for from the details view.
@@ -209,12 +216,20 @@ pub enum EditAction {
     Delete,
 }
 
-/// `platform_input` holds the platform being typed, between frames.
+/// Text being typed in the edit form's "add" boxes, kept between frames.
+#[derive(Default)]
+pub struct EditInputs {
+    pub platform: String,
+    pub tag: String,
+}
+
+/// `tags` is every tag in the library, most used first, for suggestions.
 pub fn edit_form(
     ui: &mut egui::Ui,
     draft: &mut GameListing,
     platforms: &Platforms,
-    platform_input: &mut String,
+    tags: &[String],
+    inputs: &mut EditInputs,
 ) -> Option<EditAction> {
     let mut action = None;
     let mut remove: Option<usize> = None;
@@ -229,7 +244,7 @@ pub fn edit_form(
         "Where you play it: a store, a console, or \"Installed locally\". \
          A game can be on several.",
     );
-    platform_picker(ui, draft, platforms, platform_input);
+    platform_picker(ui, draft, platforms, &mut inputs.platform);
     ui.add_space(8.0);
     let launchable = platforms.is_launchable(draft);
 
@@ -298,18 +313,30 @@ pub fn edit_form(
 
     ui.add_space(8.0);
     ui.label("Tags");
-    for (i, item) in draft.metadata.iter_mut().enumerate() {
-        if let GameMetadata::Tag(_, tag) = item {
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(tag);
-                if ui.small_button("✖").on_hover_text("Remove").clicked() {
-                    remove = Some(i);
-                }
-            });
+    ui.horizontal_wrapped(|ui| {
+        let mut any = false;
+        for (i, item) in draft.metadata.iter().enumerate() {
+            if let GameMetadata::Tag(_, tag) = item {
+                any = true;
+                ui.group(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(tag);
+                    if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
         }
-    }
-    if ui.button("+ Tag").clicked() {
-        draft.metadata.push(GameMetadata::Tag(None, String::new()));
+        if !any {
+            ui.weak("None yet");
+        }
+    });
+    let available: Vec<&str> =
+        tags.iter().map(String::as_str).filter(|t| !has_tag(draft, t)).collect();
+    if let Some(tag) = name_input(ui, "tag_input", &mut inputs.tag, "Type a tag, e.g. platformer", &available)
+        && !has_tag(draft, &tag)
+    {
+        draft.metadata.push(GameMetadata::Tag(None, tag));
     }
 
     ui.add_space(8.0);

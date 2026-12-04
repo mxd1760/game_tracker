@@ -12,6 +12,7 @@ mod platform_view;
 mod platforms;
 mod session_view;
 mod sessions;
+mod suggest_view;
 use crate::{game_tracker_app::GameTrackerApp, gt_repository::GTRepository};
 
 #[cfg(test)]
