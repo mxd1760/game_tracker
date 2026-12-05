@@ -8,6 +8,7 @@ use jiff::{
 };
 
 use crate::{
+    activity_view::{self, LogEntry, PageAction, SessionsPage},
     game_listing::{GameId, GameListing, GameMetadata},
     game_view::{self, DetailAction, EditAction, EditInputs, SessionInfo},
     gt_repository::GTRepository,
@@ -46,6 +47,8 @@ pub struct GameTrackerApp {
     /// A session awaiting a second click to delete.
     confirm_delete_session: Option<SessionId>,
     settings_open: bool,
+    page: Page,
+    sessions_page: SessionsPage,
     /// Every platform the user has created (#47).
     platforms: Platforms,
     /// Text being typed in the edit form's tag and platform boxes.
@@ -66,6 +69,14 @@ pub struct GameTrackerApp {
     confirm_delete: bool,
     add_form: AddForm,
     status: Option<Status>,
+}
+
+/// The main views, switched from the top bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Library,
+    /// Activity heatmap and every game's sessions (#52).
+    Sessions,
 }
 
 #[derive(Clone, Copy)]
@@ -132,6 +143,8 @@ impl GameTrackerApp {
             log_form: None,
             confirm_delete_session: None,
             settings_open: false,
+            page: Page::Library,
+            sessions_page: SessionsPage::default(),
             platforms,
             edit_inputs: EditInputs::default(),
             tags: Vec::new(),
@@ -648,6 +661,10 @@ impl GameTrackerApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("menu bar").show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.page, Page::Library, "📚 Library");
+                ui.selectable_value(&mut self.page, Page::Sessions, "📅 Sessions")
+                    .on_hover_text("Your play activity and every session, across all games");
+                ui.separator();
                 if ui
                     .button(egui::RichText::new("📝 Log session").strong())
                     .on_hover_text("Log time you played any game, including one that isn't in your library yet")
@@ -979,6 +996,38 @@ impl GameTrackerApp {
             });
     }
 
+    /// The Sessions page (#52): activity heatmap and every game's sessions.
+    fn sessions_panel(&mut self, ui: &mut egui::Ui) {
+        let mut action = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut entries: Vec<LogEntry> = self
+                .sessions
+                .values()
+                .flatten()
+                .filter_map(|s| Some(LogEntry { session: s, title: self.games.get(&s.game_id)?.title.as_str() }))
+                .collect();
+            entries.sort_by(|a, b| sessions::newest_first(a.session, b.session));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                action = activity_view::sessions_page(
+                    ui,
+                    &mut self.sessions_page,
+                    &entries,
+                    Self::today(),
+                    &mut self.confirm_delete_session,
+                );
+            });
+        });
+        match action {
+            Some(PageAction::OpenGame(id)) => {
+                self.page = Page::Library;
+                self.request(PendingAction::Select(Some(id)));
+            }
+            Some(PageAction::Edit(game_id, session_id)) => self.open_session_editor(game_id, session_id),
+            Some(PageAction::Delete(game_id, session_id)) => self.delete_session(game_id, session_id),
+            None => {}
+        }
+    }
+
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(id) = self.selected_game else {
@@ -1203,8 +1252,13 @@ impl eframe::App for GameTrackerApp {
 
         self.top_bar(ui);
         self.status_bar(ui);
-        self.game_list_panel(ui);
-        self.details_panel(ui);
+        match self.page {
+            Page::Library => {
+                self.game_list_panel(ui);
+                self.details_panel(ui);
+            }
+            Page::Sessions => self.sessions_panel(ui),
+        }
         self.add_window(&ctx);
         self.delete_window(&ctx);
         self.unsaved_window(&ctx);

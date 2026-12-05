@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+mod activity;
+mod activity_view;
 mod game_listing;
 mod game_tracker_app;
 mod game_view;
