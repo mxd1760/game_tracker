@@ -5,7 +5,10 @@
 //! opt-in helper that pre-fills the duration; it never runs unless the user
 //! starts it.
 
-use jiff::{Timestamp, civil::Date};
+use jiff::{
+    Timestamp, ToSpan,
+    civil::{Date, DateTime, Time},
+};
 
 use crate::game_listing::{GameId, GameListing, GameMetadata, MAX_RATING};
 
@@ -48,6 +51,9 @@ pub struct Session {
     pub game_id: GameId,
     /// The (local) day the session was played.
     pub played_on: Date,
+    /// The (local) time of day it started, to the minute (#50). `None` for
+    /// sessions logged before times were recorded, or when the user cleared it.
+    pub start_time: Option<Time>,
     /// Whole minutes. Always at least 1 once saved.
     pub minutes: u32,
     /// 1..=[`MAX_ENJOYMENT`]: how this session felt, if the user said.
@@ -62,6 +68,7 @@ impl Session {
             id: None,
             game_id,
             played_on,
+            start_time: None,
             minutes: 0,
             enjoyment: None,
             note: String::new(),
@@ -75,16 +82,108 @@ impl Session {
         self.enjoyment = self.enjoyment.filter(|e| *e > 0).map(|e| e.min(MAX_ENJOYMENT));
     }
 
-    /// Why this session can't be saved, if anything.
-    pub fn problem(&self, today: Date) -> Option<&'static str> {
+    /// Why this session can't be saved, if anything. `now` is the local time.
+    pub fn problem(&self, now: DateTime) -> Option<&'static str> {
         if self.minutes == 0 {
             Some("Enter how long you played.")
-        } else if self.played_on > today {
+        } else if self.played_on > now.date() {
             Some("The date can't be in the future.")
+        } else if self.started().is_some_and(|start| start > now) {
+            Some("The start time can't be in the future.")
         } else {
             None
         }
     }
+
+    /// When the session started, if its time of day is known.
+    pub fn started(&self) -> Option<DateTime> {
+        self.start_time.map(|t| self.played_on.to_datetime(t))
+    }
+
+    /// Sets the day and time the session started. Seconds are dropped.
+    pub fn set_start(&mut self, start: DateTime) {
+        self.played_on = start.date();
+        self.start_time = Some(to_minute(start.time()));
+    }
+
+    /// Sets the start so that the session ends at `end`: `end` minus its duration.
+    pub fn set_start_from_end(&mut self, end: DateTime) {
+        let start = end.checked_sub(i64::from(self.minutes).minutes()).unwrap_or(end);
+        self.set_start(start);
+    }
+
+    /// Sets the start from the current time, as `timing` says the session
+    /// relates to it.
+    pub fn set_start_relative_to(&mut self, now: DateTime, timing: LogTiming) {
+        match timing {
+            LogTiming::JustFinished => self.set_start_from_end(now),
+            LogTiming::StartingNow => self.set_start(now),
+        }
+    }
+}
+
+/// When a new (untimed) session is logged relative to playing it. Some people
+/// log right after playing, others when they sit down to play; the start time
+/// is worked out differently for each. Remembered between sessions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LogTiming {
+    /// The session just ended: it started "time played" ago.
+    JustFinished,
+    /// The session starts now and the duration is the plan.
+    #[default]
+    StartingNow,
+}
+
+impl LogTiming {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LogTiming::JustFinished => "just_finished",
+            LogTiming::StartingNow => "starting_now",
+        }
+    }
+
+    /// Unrecognised values read as the default.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "just_finished" => LogTiming::JustFinished,
+            _ => LogTiming::StartingNow,
+        }
+    }
+}
+
+/// A running session timer (opt-in), started by the user.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Timer {
+    pub started: Timestamp,
+    /// Remind the user this many minutes after `started`, if set.
+    pub alarm_minutes: Option<u32>,
+}
+
+impl Timer {
+    pub fn new(started: Timestamp, alarm_minutes: Option<u32>) -> Self {
+        Self { started, alarm_minutes: alarm_minutes.filter(|m| *m > 0) }
+    }
+
+    /// When the alarm goes off, if one is set.
+    pub fn alarm_at(&self) -> Option<Timestamp> {
+        let minutes = i64::from(self.alarm_minutes?);
+        self.started.checked_add(jiff::SignedDuration::from_mins(minutes)).ok()
+    }
+
+    pub fn alarm_due(&self, now: Timestamp) -> bool {
+        self.alarm_at().is_some_and(|at| now >= at)
+    }
+
+    /// Moves the alarm to `extra` minutes from `now` (a snooze).
+    pub fn snooze(&mut self, now: Timestamp, extra: u32) {
+        let elapsed = u32::try_from(now.duration_since(self.started).as_mins().max(0)).unwrap_or(u32::MAX);
+        self.alarm_minutes = Some(elapsed.saturating_add(extra).max(1));
+    }
+}
+
+/// `time` without its seconds (and smaller units).
+pub fn to_minute(time: Time) -> Time {
+    Time::constant(time.hour(), time.minute(), 0, 0)
 }
 
 /// What a game's logged sessions add up to.
@@ -112,10 +211,21 @@ pub fn total_playtime(game: &GameListing, stats: &SessionStats) -> Option<u64> {
     }
 }
 
-/// Puts sessions in display order: most recent day first, and within a day,
-/// the most recently logged first.
+/// Puts sessions in display order: most recent day first; within a day, the
+/// latest start first, then sessions without a start time, most recently
+/// logged first.
 pub fn sort_newest_first(sessions: &mut [Session]) {
-    sessions.sort_by(|a, b| b.played_on.cmp(&a.played_on).then(b.id.cmp(&a.id)));
+    sessions.sort_by(newest_first);
+}
+
+/// The ordering used by [`sort_newest_first`].
+pub fn newest_first(a: &Session, b: &Session) -> std::cmp::Ordering {
+    b.played_on.cmp(&a.played_on).then(b.start_time.cmp(&a.start_time)).then(b.id.cmp(&a.id))
+}
+
+/// e.g. "14:05" (24-hour clock).
+pub fn format_time(time: Time) -> String {
+    time.strftime("%H:%M").to_string()
 }
 
 /// e.g. "Wed, Dec 2, 2026".
@@ -243,7 +353,7 @@ impl GapAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::civil::date;
+    use jiff::civil::{date, time};
 
     fn session(day: i8, minutes: u32) -> Session {
         Session { minutes, ..Session::new(1, date(2026, 12, day)) }
@@ -277,15 +387,69 @@ mod tests {
         c.id = Some(3);
         let mut list = vec![a.clone(), b.clone(), c.clone()];
         sort_newest_first(&mut list);
-        assert_eq!(list, vec![c, b, a]);
+        assert_eq!(list, vec![c.clone(), b.clone(), a.clone()]);
+
+        // Within a day, start times beat logging order; untimed sessions go last.
+        let mut morning = session(2, 1);
+        morning.id = Some(4);
+        morning.start_time = Some(time(9, 0, 0, 0));
+        let mut evening = session(2, 1);
+        evening.id = Some(5);
+        evening.start_time = Some(time(20, 15, 0, 0));
+        let mut list = vec![a.clone(), morning.clone(), c.clone(), evening.clone(), b.clone()];
+        sort_newest_first(&mut list);
+        assert_eq!(list, vec![evening, morning, c, b, a]);
+    }
+
+    #[test]
+    fn start_from_end_drops_seconds_and_crosses_midnight() {
+        let mut s = session(3, 90);
+        s.set_start_from_end(date(2026, 12, 3).at(0, 30, 45, 0));
+        assert_eq!((s.played_on, s.start_time), (date(2026, 12, 2), Some(time(23, 0, 0, 0))));
+        assert_eq!(s.started(), Some(date(2026, 12, 2).at(23, 0, 0, 0)));
+        assert_eq!(format_time(time(9, 5, 0, 0)), "09:05");
+    }
+
+    #[test]
+    fn start_depends_on_log_timing() {
+        let now = date(2026, 12, 5).at(15, 21, 40, 0);
+        let mut s = session(5, 60);
+        s.set_start_relative_to(now, LogTiming::StartingNow);
+        assert_eq!(s.start_time, Some(time(15, 21, 0, 0)), "starts now, not an hour ago");
+        s.set_start_relative_to(now, LogTiming::JustFinished);
+        assert_eq!(s.start_time, Some(time(14, 21, 0, 0)));
+
+        assert_eq!(LogTiming::parse(LogTiming::JustFinished.as_str()), LogTiming::JustFinished);
+        assert_eq!(LogTiming::parse("junk"), LogTiming::StartingNow);
+    }
+
+    #[test]
+    fn timer_alarms() {
+        let at = |s: i64| Timestamp::from_second(1_000_000 + s).unwrap();
+        let plain = Timer::new(at(0), None);
+        assert_eq!((plain.alarm_at(), plain.alarm_due(at(99_999))), (None, false));
+        assert_eq!(Timer::new(at(0), Some(0)).alarm_minutes, None, "zero means no alarm");
+
+        let mut t = Timer::new(at(0), Some(60));
+        assert!(!t.alarm_due(at(3599)));
+        assert!(t.alarm_due(at(3600)));
+        // Snoozing at 61 minutes for 15 more: the alarm moves to 76 minutes.
+        t.snooze(at(61 * 60 + 30), 15);
+        assert_eq!(t.alarm_minutes, Some(76));
+        assert!(!t.alarm_due(at(75 * 60)));
     }
 
     #[test]
     fn problems_and_tidying() {
-        let today = date(2026, 12, 2);
-        assert!(session(2, 0).problem(today).is_some());
-        assert!(session(3, 10).problem(today).is_some());
-        assert_eq!(session(2, 10).problem(today), None);
+        let now = date(2026, 12, 2).at(15, 30, 20, 0);
+        assert!(session(2, 0).problem(now).is_some());
+        assert!(session(3, 10).problem(now).is_some());
+        assert_eq!(session(2, 10).problem(now), None);
+        let mut later_today = session(2, 10);
+        later_today.start_time = Some(time(15, 31, 0, 0));
+        assert!(later_today.problem(now).is_some(), "start time in the future");
+        later_today.start_time = Some(time(15, 30, 0, 0));
+        assert_eq!(later_today.problem(now), None);
 
         let mut s = session(1, 10);
         s.note = "  boss fight \n".into();

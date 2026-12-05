@@ -1,8 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use eframe::egui;
-use jiff::{Timestamp, Zoned, civil::Date};
+use jiff::{
+    Timestamp, Zoned,
+    civil::{Date, DateTime},
+};
 
 use crate::{
     game_listing::{GameId, GameListing, GameMetadata},
@@ -13,12 +16,14 @@ use crate::{
     platform_view::{self, PlatformAction, PlatformManager},
     platforms::Platforms,
     session_view::{self, GamePicker, HistoryAction, LogAction, LogForm, PickedGame, PickerOptions},
-    sessions::{self, GapAnswer, Session, SessionId, SessionStats},
+    sessions::{self, GapAnswer, LogTiming, Session, SessionId, SessionStats, Timer},
     suggest_view,
 };
 
 /// Settings key for the opt-in session timer.
 const TIMER_SETTING: &str = "session_timer_enabled";
+/// Settings key for the last [`LogTiming`] used.
+const LOG_TIMING_SETTING: &str = "log_timing";
 
 pub struct GameTrackerApp {
     repo: GTRepository,
@@ -28,8 +33,14 @@ pub struct GameTrackerApp {
     sessions: HashMap<GameId, Vec<Session>>,
     /// Summaries of `sessions`, kept in step by `update_stats`.
     stats: HashMap<GameId, SessionStats>,
-    /// Running session timers: game -> start time.
-    timers: HashMap<GameId, Timestamp>,
+    /// Running session timers.
+    timers: HashMap<GameId, Timer>,
+    /// Timers whose alarm has gone off this run (so it goes off once).
+    alarms_shown: HashSet<GameId>,
+    /// The game whose "time's up" notice is showing.
+    alarm_notice: Option<GameId>,
+    /// How the last new session was logged; the next one starts the same way.
+    log_timing: LogTiming,
     timer_enabled: bool,
     log_form: Option<LogForm>,
     /// A session awaiting a second click to delete.
@@ -100,7 +111,13 @@ impl GameTrackerApp {
                 false
             }
         };
-        let status = (!errors.is_empty()).then(|| Status { message: errors.join(" "), is_error: true });
+        // A settings error was already reported above.
+        let log_timing = repo
+            .get_setting(LOG_TIMING_SETTING)
+            .ok()
+            .flatten()
+            .map_or_else(LogTiming::default, |v| LogTiming::parse(&v));
+        let status =(!errors.is_empty()).then(|| Status { message: errors.join(" "), is_error: true });
         let stats = sessions.iter().map(|(id, list)| (*id, sessions::summarize(list))).collect();
         let mut app = Self {
             repo,
@@ -108,6 +125,9 @@ impl GameTrackerApp {
             sessions,
             stats,
             timers,
+            alarms_shown: HashSet::new(),
+            alarm_notice: None,
+            log_timing,
             timer_enabled,
             log_form: None,
             confirm_delete_session: None,
@@ -154,6 +174,11 @@ impl GameTrackerApp {
         Zoned::now().date()
     }
 
+    /// The current local date and time.
+    fn now_local() -> DateTime {
+        Zoned::now().datetime()
+    }
+
     /// Re-summarizes one game's sessions after they changed, and re-sorts.
     fn update_stats(&mut self, game_id: GameId) {
         match self.sessions.get(&game_id) {
@@ -167,19 +192,23 @@ impl GameTrackerApp {
         self.refresh_list();
     }
 
-    /// Opens the log dialog for a new session. With `timer_started`, the date and
-    /// duration come from the timer and saving also clears it.
+    /// Opens the log dialog for a new session. With `timer_started`, the start
+    /// and duration come from the timer and saving also clears it. Without it,
+    /// the session is assumed to have just ended.
     fn open_log_form(&mut self, game_id: GameId, timer_started: Option<Timestamp>) {
         let Some(game) = self.games.get(&game_id) else { return };
         let mut session = Session::new(game_id, Self::today());
         let timed_minutes = timer_started.map(|started| {
-            session.played_on = started.to_zoned(jiff::tz::TimeZone::system()).date();
+            session.set_start(started.to_zoned(jiff::tz::TimeZone::system()).datetime());
             sessions::timer_minutes(started, Timestamp::now())
         });
-        if let Some(minutes) = timed_minutes {
-            session.minutes = minutes;
-        }
-        let mut form = LogForm::new(session, game.title.clone());
+        let mut form = match timed_minutes {
+            Some(minutes) => {
+                session.minutes = minutes;
+                LogForm::new(session, game.title.clone())
+            }
+            None => LogForm::around_now(session, game.title.clone(), self.log_timing),
+        };
         form.gap = self.gap_question_for(game_id);
         form.timed_minutes = timed_minutes;
         self.log_form = Some(form);
@@ -189,7 +218,7 @@ impl GameTrackerApp {
     /// the game (or types a new one) in the dialog.
     fn open_general_log(&mut self) {
         // The game id is filled in once a game is picked.
-        let mut form = LogForm::new(Session::new(0, Self::today()), String::new());
+        let mut form = LogForm::around_now(Session::new(0, Self::today()), String::new(), self.log_timing);
         form.picker = Some(GamePicker::default());
         self.log_form = Some(form);
     }
@@ -266,7 +295,7 @@ impl GameTrackerApp {
     /// Saves the log dialog. On failure the dialog stays open.
     fn save_log(&mut self) {
         let Some(form) = self.log_form.take() else { return };
-        if let Some(problem) = form.problem(Self::today()) {
+        if let Some(problem) = form.problem(Self::now_local()) {
             self.error(problem);
             self.log_form = Some(form);
             return;
@@ -370,12 +399,18 @@ impl GameTrackerApp {
         }
     }
 
-    fn start_timer(&mut self, game_id: GameId) {
-        let now = Timestamp::now();
-        match self.repo.start_timer(game_id, now) {
+    /// Starts a game's timer, with a reminder after `alarm_minutes` if given.
+    fn start_timer(&mut self, game_id: GameId, alarm_minutes: Option<u32>) {
+        let timer = Timer::new(Timestamp::now(), alarm_minutes);
+        match self.repo.start_timer(game_id, &timer) {
             Ok(()) => {
-                self.timers.insert(game_id, now);
-                self.info("Timer started. Stop it when you're done to log the session.");
+                self.timers.insert(game_id, timer);
+                self.alarms_shown.remove(&game_id);
+                let reminder = match timer.alarm_minutes {
+                    Some(m) => format!(" You'll get a reminder after {}.", crate::game_listing::format_playtime(u64::from(m))),
+                    None => String::new(),
+                };
+                self.info(format!("Timer started.{reminder} Stop it when you're done to log the session."));
             }
             Err(e) => self.error(format!("Could not start the timer: {e}")),
         }
@@ -388,6 +423,99 @@ impl GameTrackerApp {
                 self.info("Timer discarded.");
             }
             Err(e) => self.error(format!("Could not stop the timer: {e}")),
+        }
+    }
+
+    /// Moves a timer's alarm `extra` minutes into the future.
+    fn snooze_alarm(&mut self, game_id: GameId, extra: u32) {
+        let Some(timer) = self.timers.get(&game_id) else { return };
+        let mut snoozed = *timer;
+        snoozed.snooze(Timestamp::now(), extra);
+        match self.repo.set_timer_alarm(game_id, snoozed.alarm_minutes) {
+            Ok(()) => {
+                self.timers.insert(game_id, snoozed);
+                self.alarms_shown.remove(&game_id);
+            }
+            Err(e) => self.error(format!("Could not change the reminder: {e}")),
+        }
+    }
+
+    /// Remembers how a new session was logged, so the next one starts the same way.
+    fn remember_log_timing(&mut self, timing: Option<LogTiming>) {
+        let Some(timing) = timing.filter(|t| *t != self.log_timing) else { return };
+        self.log_timing = timing;
+        if let Err(e) = self.repo.set_setting(LOG_TIMING_SETTING, timing.as_str()) {
+            self.error(format!("Could not save settings: {e}"));
+        }
+    }
+
+    /// Raises the "time's up" notice for a timer whose alarm just went off, and
+    /// keeps the app repainting while timers run so alarms go off on time.
+    fn check_alarms(&mut self, ctx: &egui::Context) {
+        if self.timers.is_empty() {
+            return;
+        }
+        let now = Timestamp::now();
+        self.alarms_shown.retain(|id| self.timers.contains_key(id));
+        let due: Vec<GameId> = self
+            .timers
+            .iter()
+            .filter(|(id, t)| t.alarm_due(now) && !self.alarms_shown.contains(id))
+            .map(|(id, _)| *id)
+            .collect();
+        if let Some(&id) = due.first() {
+            self.alarms_shown.extend(due);
+            self.alarm_notice = Some(id);
+            // Flashes the taskbar button and plays the system alert sound, without
+            // taking focus from the game.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Critical,
+            ));
+            play_alert_sound();
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    fn alarm_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.alarm_notice else { return };
+        let (Some(timer), Some(game)) = (self.timers.get(&id).copied(), self.games.get(&id)) else {
+            self.alarm_notice = None;
+            return;
+        };
+        let title = game.title.clone();
+        let planned = crate::game_listing::format_playtime(u64::from(timer.alarm_minutes.unwrap_or(0)));
+        let mut choice = None;
+        egui::Window::new("⏰ Time's up")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("You planned {planned} of \"{title}\"."));
+                ui.weak(format!("Timer: {}", sessions::format_elapsed(timer.started, Timestamp::now())));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(egui::RichText::new("Stop & log").strong()).clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("15 more minutes").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("Keep playing").on_hover_text("The timer keeps running, without another reminder").clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.alarm_notice = None;
+                self.open_log_form(id, Some(timer.started));
+            }
+            Some(1) => {
+                self.alarm_notice = None;
+                self.snooze_alarm(id, 15);
+            }
+            Some(2) => self.alarm_notice = None,
+            _ => {}
         }
     }
 
@@ -676,9 +804,32 @@ impl GameTrackerApp {
             .filter(|p| p.choice.is_none())
             .map(|p| self.picker_options(&p.query));
         let Some(form) = &mut self.log_form else { return };
-        match session_view::log_dialog(ctx, form, Self::today(), options.as_ref(), &self.platforms) {
+        let timing = form.timing;
+        match session_view::log_dialog(
+            ctx,
+            form,
+            Self::now_local(),
+            options.as_ref(),
+            &self.platforms,
+            self.timer_enabled,
+        ) {
             Some(LogAction::Pick(choice)) => self.pick_game(choice),
-            Some(LogAction::Save) => self.save_log(),
+            Some(LogAction::Save) => {
+                self.save_log();
+                if self.log_form.is_none() {
+                    self.remember_log_timing(timing);
+                }
+            }
+            Some(LogAction::StartTimer) => {
+                let (game_id, minutes) = (form.session.game_id, form.session.minutes);
+                if self.timers.contains_key(&game_id) {
+                    self.error("This game's timer is already running. Stop it first.");
+                    return;
+                }
+                self.log_form = None;
+                self.remember_log_timing(timing);
+                self.start_timer(game_id, Some(minutes));
+            }
             Some(LogAction::Cancel) => self.log_form = None,
             Some(LogAction::DiscardTimer) => {
                 let game_id = form.session.game_id;
@@ -868,9 +1019,9 @@ impl GameTrackerApp {
                             self.refresh_list();
                         }
                         Some(DetailAction::LogSession) => self.open_log_form(id, None),
-                        Some(DetailAction::StartTimer) => self.start_timer(id),
+                        Some(DetailAction::StartTimer(alarm)) => self.start_timer(id, alarm),
                         Some(DetailAction::StopTimer) => {
-                            let started = self.timers.get(&id).copied();
+                            let started = self.timers.get(&id).map(|t| t.started);
                             self.open_log_form(id, started);
                         }
                         None => {}
@@ -1021,7 +1172,26 @@ impl GameTrackerApp {
     }
 }
 
+/// Plays the system's "exclamation" sound (Windows only; silent elsewhere).
+fn play_alert_sound() {
+    #[cfg(windows)]
+    // SAFETY: MessageBeep takes a plain flag, has no pointer arguments and
+    // returns immediately (the sound plays asynchronously).
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(
+            windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION,
+        );
+    }
+}
+
 impl eframe::App for GameTrackerApp {
+    /// Runs every frame, including while the window is minimized or covered
+    /// (e.g. by a fullscreen game), when `ui` is skipped. Alarms are checked
+    /// here so they still go off then.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.check_alarms(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
@@ -1042,9 +1212,9 @@ impl eframe::App for GameTrackerApp {
         self.platform_window(&ctx);
         self.log_dialog(&ctx);
 
-        // Keep running timers ticking.
-        if self.selected_game.is_some_and(|id| self.timers.contains_key(&id)) {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        // The alarm itself is raised in `logic`.
+        if self.log_form.is_none() {
+            self.alarm_window(&ctx);
         }
     }
 }

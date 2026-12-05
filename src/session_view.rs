@@ -1,13 +1,14 @@
 //! Widgets for logging play sessions and showing a game's session history.
 
 use eframe::egui;
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime, Time};
 
 use crate::game_listing::{GameId, MAX_RATING, format_playtime};
 use crate::platform_view::append_suggestions;
 use crate::platforms::Platforms;
 use crate::sessions::{
-    Gap, GapAnswer, MAX_ENJOYMENT, Session, SessionId, SessionSource, format_date, relative_day,
+    Gap, GapAnswer, LogTiming, MAX_ENJOYMENT, Session, SessionId, SessionSource, format_date,
+    format_time, relative_day,
 };
 
 /// Timed sessions longer than this get a "did you forget to stop it?" hint.
@@ -28,6 +29,13 @@ pub struct LogForm {
     pub picker: Option<GamePicker>,
     /// Puts the keyboard focus in the first field once, when the dialog opens.
     pub focus_pending: bool,
+    /// While true, the start is worked out from the clock on every frame, as
+    /// `timing` says. Turned off as soon as the user changes the date or start
+    /// time. Only for new, untimed sessions.
+    pub start_follows_now: bool,
+    /// Whether a new session is being logged as it starts or after it ended.
+    /// Only offered (and only matters) for new, untimed sessions.
+    pub timing: Option<LogTiming>,
 }
 
 /// The game chooser at the top of the general "Log session" dialog.
@@ -62,15 +70,24 @@ impl LogForm {
             timed_minutes: None,
             picker: None,
             focus_pending: true,
+            start_follows_now: false,
+            timing: None,
         }
     }
 
-    /// Why the dialog can't be saved yet, if anything.
-    pub fn problem(&self, today: Date) -> Option<&'static str> {
+    /// A form for a new session that is starting or has just ended, as
+    /// `timing` says: its start follows the clock until the user sets the date
+    /// or time.
+    pub fn around_now(session: Session, title: String, timing: LogTiming) -> Self {
+        Self { start_follows_now: true, timing: Some(timing), ..Self::new(session, title) }
+    }
+
+    /// Why the dialog can't be saved yet, if anything. `now` is the local time.
+    pub fn problem(&self, now: DateTime) -> Option<&'static str> {
         if self.picker.as_ref().is_some_and(|p| p.choice.is_none()) {
             return Some("Choose a game, or type a new title.");
         }
-        self.finished_session().problem(today)
+        self.finished_session().problem(now)
     }
 
     /// The session as it should be saved: tidied, and marked as manual if a
@@ -93,20 +110,30 @@ pub enum LogAction {
     DiscardTimer,
     /// The user chose a game in the picker (the caller fills in the details).
     Pick(PickedGame),
+    /// Time the session with the timer instead of logging it now, with an
+    /// alarm after the planned minutes (none if 0).
+    StartTimer,
 }
 
-/// Shows the log dialog as a modal. `today` bounds the date picker. `options`
-/// is needed while the picker is open (it has no choice yet). `platforms` are
-/// offered when the dialog asks where the game is played.
+/// Shows the log dialog as a modal. `now` (local time) bounds the date picker
+/// and is the assumed start or end of a new session. `options` is needed while
+/// the picker is open (it has no choice yet). `platforms` are offered when the
+/// dialog asks where the game is played. `timer_enabled` offers timing a
+/// session that is starting now.
 pub fn log_dialog(
     ctx: &egui::Context,
     form: &mut LogForm,
-    today: Date,
+    now: DateTime,
     options: Option<&PickerOptions>,
     platforms: &Platforms,
+    timer_enabled: bool,
 ) -> Option<LogAction> {
     let mut action = None;
+    let today = now.date();
     let editing = form.session.id.is_some();
+    if let (true, Some(timing)) = (form.start_follows_now, form.timing) {
+        form.session.set_start_relative_to(now, timing);
+    }
     let modal = egui::Modal::new(egui::Id::new("log_session")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.heading(if editing { "Edit session" } else { "Log session" });
@@ -137,15 +164,63 @@ pub fn log_dialog(
         ui.add_space(6.0);
 
         egui::Grid::new("log_form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            if let Some(timing) = &mut form.timing {
+                ui.label("Logging");
+                ui.horizontal(|ui| {
+                    for (choice, label, hover) in [
+                        (
+                            LogTiming::StartingNow,
+                            "Starting now",
+                            "You're about to play: it starts now and the time played is your plan",
+                        ),
+                        (
+                            LogTiming::JustFinished,
+                            "Just finished",
+                            "You just stopped playing: it started \"time played\" ago",
+                        ),
+                    ] {
+                        if ui.selectable_label(*timing == choice, label).on_hover_text(hover).clicked() {
+                            *timing = choice;
+                            form.start_follows_now = true;
+                            form.session.set_start_relative_to(now, choice);
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+
             ui.label("Played on");
             ui.horizontal(|ui| {
-                ui.add(
+                let picked = ui.add(
                     egui_extras::DatePickerButton::new(&mut form.session.played_on)
                         .id_salt("played_on")
                         .calendar_week(false)
                         .start_end_years(2000..=today.year()),
                 );
+                if picked.changed() {
+                    form.start_follows_now = false;
+                }
                 ui.weak(relative_day(form.session.played_on, today));
+            });
+            ui.end_row();
+
+            ui.label("Started at");
+            ui.horizontal(|ui| {
+                if start_time_input(ui, &mut form.session, now) {
+                    form.start_follows_now = false;
+                }
+                match (form.start_follows_now, form.timing) {
+                    (true, Some(LogTiming::JustFinished)) => {
+                        ui.weak("(ending now)").on_hover_text(
+                            "Worked out from the time played, as if you just stopped. \
+                             Change it if you finished earlier.",
+                        );
+                    }
+                    (true, Some(LogTiming::StartingNow)) => {
+                        ui.weak("(now)").on_hover_text("Change it if you started earlier.");
+                    }
+                    _ => {}
+                }
             });
             ui.end_row();
 
@@ -198,11 +273,32 @@ pub fn log_dialog(
         }
 
         ui.add_space(8.0);
-        let problem = form.problem(today);
+        let starting_now = form.timing == Some(LogTiming::StartingNow);
+        if starting_now && !timer_enabled {
+            ui.weak("Tip: turn on the session timer in ⚙ Settings to get a reminder when your time is up.");
+        }
+        let problem = form.problem(now);
         if let Some(problem) = problem {
             ui.weak(problem);
         }
         ui.horizontal(|ui| {
+            if starting_now && timer_enabled {
+                let new_game = form.picker.as_ref().is_some_and(|p| !matches!(p.choice, Some(PickedGame::Existing(_))));
+                let alarm = match form.session.minutes {
+                    0 => "No reminder: set the time played to get one.".to_owned(),
+                    m => format!("Reminds you after {}.", format_playtime(u64::from(m))),
+                };
+                let timer = ui
+                    .add_enabled(!new_game, egui::Button::new(egui::RichText::new("⏱ Start timer").strong()))
+                    .on_hover_text(format!(
+                        "Time this session instead of logging it now. {alarm} \
+                         Stop the timer when you're done to log what you actually played."
+                    ))
+                    .on_disabled_hover_text("Pick a game from your library first (new games can be logged with Save)");
+                if timer.clicked() {
+                    action = Some(LogAction::StartTimer);
+                }
+            }
             let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
             let save = ui
                 .add_enabled(problem.is_none(), egui::Button::new("Save"))
@@ -227,6 +323,45 @@ pub fn log_dialog(
         action = Some(LogAction::Cancel);
     }
     action
+}
+
+/// Hour and minute fields for a session's start time (24-hour clock), with a
+/// button to clear it, or a button to add one when it's unknown. Returns true
+/// if the user changed it.
+fn start_time_input(ui: &mut egui::Ui, session: &mut Session, now: DateTime) -> bool {
+    let Some(time) = session.start_time else {
+        let add = ui
+            .small_button("Add start time")
+            .on_hover_text("Optional: when you started playing, to tell sessions on the same day apart");
+        if add.clicked() {
+            if session.played_on == now.date() {
+                session.set_start_from_end(now);
+            } else {
+                session.start_time = Some(crate::sessions::to_minute(now.time()));
+            }
+        }
+        return add.clicked();
+    };
+    let (mut hour, mut minute) = (time.hour(), time.minute());
+    let two_digits = |n: f64, _| format!("{n:02}");
+    let mut changed = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let h = ui.add(egui::DragValue::new(&mut hour).range(0..=23).custom_formatter(two_digits));
+            ui.label(":");
+            let m =
+                ui.add(egui::DragValue::new(&mut minute).range(0..=59).custom_formatter(two_digits));
+            h.changed() || m.changed()
+        })
+        .inner;
+    if changed {
+        session.start_time = Time::new(hour, minute, 0, 0).ok().or(session.start_time);
+    }
+    if ui.small_button("✖").on_hover_text("Clear: start time unknown").clicked() {
+        session.start_time = None;
+        changed = true;
+    }
+    changed
 }
 
 /// Search box plus a short list of games to choose from. Enter picks the first
@@ -366,13 +501,17 @@ pub fn session_history(
                 );
                 return;
             }
-            egui::Grid::new("sessions").num_columns(5).striped(true).spacing([12.0, 4.0]).show(
+            egui::Grid::new("sessions").num_columns(6).striped(true).spacing([12.0, 4.0]).show(
                 ui,
                 |ui| {
                     for s in sessions {
                         let Some(id) = s.id else { continue };
                         ui.label(format_date(s.played_on))
                             .on_hover_text(relative_day(s.played_on, today));
+                        match s.start_time {
+                            Some(t) => ui.label(format_time(t)).on_hover_text("Started at"),
+                            None => ui.weak("—").on_hover_text("Start time not recorded"),
+                        };
                         let duration = ui.label(format_playtime(u64::from(s.minutes)));
                         if s.source == SessionSource::Timer {
                             duration.on_hover_text("Measured with the session timer");

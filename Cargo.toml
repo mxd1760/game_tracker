@@ -13,5 +13,9 @@ serde_json = "1.0.154"
 egui_extras = { version = "0.35", default-features = false, features = ["datepicker"] }
 jiff = "0.2"
 
+# Only for the timer alarm's sound (MessageBeep). Already used by winit.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tempfile = "3"

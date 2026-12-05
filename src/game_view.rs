@@ -14,7 +14,7 @@ fn has_tag(game: &GameListing, tag: &str) -> bool {
     let tag = tag.trim().to_lowercase();
     game.tags().any(|t| t.trim().to_lowercase() == tag)
 }
-use crate::sessions::{SessionStats, format_date, format_elapsed, relative_day, total_playtime};
+use crate::sessions::{SessionStats, Timer, format_date, format_elapsed, relative_day, total_playtime};
 
 /// Something the user asked for from the details view.
 pub enum DetailAction {
@@ -25,7 +25,8 @@ pub enum DetailAction {
     /// Show only games on this platform.
     FilterByPlatform(String),
     LogSession,
-    StartTimer,
+    /// Start the timer, with a reminder after this many minutes.
+    StartTimer(Option<u32>),
     /// Stop the timer and open the log dialog with the measured time.
     StopTimer,
 }
@@ -33,8 +34,8 @@ pub enum DetailAction {
 /// Session information shown alongside a game.
 pub struct SessionInfo {
     pub stats: SessionStats,
-    /// When this game's timer was started, if it's running.
-    pub timer: Option<Timestamp>,
+    /// This game's timer, if it's running.
+    pub timer: Option<Timer>,
     /// Whether the (opt-in) session timer is enabled in settings.
     pub timer_enabled: bool,
     pub today: Date,
@@ -80,21 +81,50 @@ pub fn show_details(
     });
 
     // The timer is opt-in, but a running one is always shown so it can be stopped.
-    if let Some(started) = info.timer {
+    if let Some(timer) = info.timer {
         ui.horizontal(|ui| {
-            ui.label(format!("⏱ {}", format_elapsed(started, info.now)))
+            ui.label(format!("⏱ {}", format_elapsed(timer.started, info.now)))
                 .on_hover_text("Session timer running");
+            if let Some(alarm) = timer.alarm_minutes {
+                if timer.alarm_due(info.now) {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("⏰ {} is up", format_playtime(u64::from(alarm))));
+                } else {
+                    ui.weak(format!("⏰ at {}", format_playtime(u64::from(alarm))))
+                        .on_hover_text("You'll get a reminder when this much time has passed");
+                }
+            }
             if ui.button("Stop & log").clicked() {
                 action = Some(DetailAction::StopTimer);
             }
         });
-    } else if info.timer_enabled
-        && ui
-            .small_button("⏱ Start timer")
-            .on_hover_text("Times this session so the log is filled in for you when you stop")
-            .clicked()
-    {
-        action = Some(DetailAction::StartTimer);
+    } else if info.timer_enabled {
+        ui.menu_button("⏱ Start timer", |ui| {
+            ui.weak("Remind me after…");
+            for (label, alarm) in
+                [("30 min", Some(30)), ("1 hour", Some(60)), ("2 hours", Some(120)), ("No reminder", None)]
+            {
+                if ui.button(label).clicked() {
+                    action = Some(DetailAction::StartTimer(alarm));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let id = ui.id().with("custom_alarm");
+            let mut minutes: u32 = ui.data(|d| d.get_temp(id)).unwrap_or(45);
+            ui.horizontal(|ui| {
+                let (mut h, mut m) = (minutes / 60, minutes % 60);
+                ui.add(egui::DragValue::new(&mut h).range(0..=12).suffix(" h"));
+                ui.add(egui::DragValue::new(&mut m).range(0..=59).suffix(" m"));
+                minutes = h * 60 + m;
+                if ui.add_enabled(minutes > 0, egui::Button::new("Start")).clicked() {
+                    action = Some(DetailAction::StartTimer(Some(minutes)));
+                    ui.close();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, minutes));
+        })
+        .response
+        .on_hover_text("Times this session so the log is filled in for you when you stop");
     }
     ui.separator();
 

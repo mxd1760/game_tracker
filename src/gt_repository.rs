@@ -4,14 +4,17 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use jiff::{Timestamp, civil::Date};
+use jiff::{
+    Timestamp,
+    civil::{Date, Time},
+};
 
 use crate::game_listing::{GameId, GameListing, GameMetadata, MetaId, TAG};
 use crate::platforms::{Platform, PlatformId, Platforms};
-use crate::sessions::{Session, SessionId, SessionSource, sort_newest_first};
+use crate::sessions::{Session, SessionId, SessionSource, Timer, sort_newest_first};
 
 /// Schema version this build writes. Stored in SQLite's `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// `MIGRATIONS[i]` upgrades the schema from version `i` to `i + 1`.
 ///
@@ -70,6 +73,13 @@ const MIGRATIONS: &[&str] = &["
         PRIMARY KEY (game_id, platform_id)
     );
     CREATE INDEX game_platforms_platform_id ON game_platforms(platform_id);
+", "
+    -- Version 4: the time of day a session started (#50): local HH:MM.
+    -- NULL for sessions logged before this, or when the user cleared it.
+    ALTER TABLE sessions ADD COLUMN start_time TEXT;
+", "
+    -- Version 5: an optional alarm on a running timer, in minutes after it started.
+    ALTER TABLE timers ADD COLUMN alarm_minutes INTEGER CHECK (alarm_minutes > 0);
 "];
 
 #[derive(Debug)]
@@ -360,7 +370,7 @@ impl GTRepository {
     /// Every logged session, grouped by game, newest first.
     pub fn get_all_sessions(&self) -> RepoResult<HashMap<GameId, Vec<Session>>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, game_id, played_on, minutes, enjoyment, note, source FROM sessions",
+            "SELECT id, game_id, played_on, minutes, enjoyment, note, source, start_time FROM sessions",
         )?;
         let mut rows = statement.query([])?;
         let mut sessions: HashMap<GameId, Vec<Session>> = HashMap::new();
@@ -369,10 +379,18 @@ impl GTRepository {
             let played_on: Date = played_on.parse().map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
             })?;
+            let start_time: Option<String> = row.get(7)?;
+            let start_time: Option<Time> = start_time
+                .map(|t| t.parse())
+                .transpose()
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(e))
+                })?;
             let session = Session {
                 id: Some(row.get(0)?),
                 game_id: row.get(1)?,
                 played_on,
+                start_time,
                 minutes: row.get(3)?,
                 enjoyment: row.get(4)?,
                 note: row.get(5)?,
@@ -434,11 +452,12 @@ impl GTRepository {
     /// Inserts or updates one session row. Must run inside a transaction.
     fn write_session_row(&self, session: &Session) -> RepoResult<SessionId> {
         let played_on = session.played_on.to_string();
+        let start_time = session.start_time.map(|t| t.strftime("%H:%M").to_string());
         Ok(match session.id {
             Some(id) => {
                 let changed = self.conn.execute(
                     "UPDATE sessions SET game_id = ?2, played_on = ?3, minutes = ?4,
-                        enjoyment = ?5, note = ?6, source = ?7
+                        enjoyment = ?5, note = ?6, source = ?7, start_time = ?8
                      WHERE id = ?1",
                     (
                         id,
@@ -448,6 +467,7 @@ impl GTRepository {
                         session.enjoyment,
                         &session.note,
                         session.source.as_str(),
+                        &start_time,
                     ),
                 )?;
                 if changed == 0 {
@@ -458,8 +478,8 @@ impl GTRepository {
             None => {
                 self.conn.execute(
                     "INSERT INTO sessions
-                        (game_id, played_on, minutes, enjoyment, note, source, logged_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        (game_id, played_on, minutes, enjoyment, note, source, logged_at, start_time)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     (
                         session.game_id,
                         &played_on,
@@ -468,6 +488,7 @@ impl GTRepository {
                         &session.note,
                         session.source.as_str(),
                         Timestamp::now().as_second(),
+                        &start_time,
                     ),
                 )?;
                 self.conn.last_insert_rowid()
@@ -480,26 +501,36 @@ impl GTRepository {
         Ok(())
     }
 
-    /// Running timers: game id -> when it was started.
-    pub fn get_timers(&self) -> RepoResult<HashMap<GameId, Timestamp>> {
-        let mut statement = self.conn.prepare("SELECT game_id, started_at FROM timers")?;
+    /// Running timers by game id.
+    pub fn get_timers(&self) -> RepoResult<HashMap<GameId, Timer>> {
+        let mut statement = self.conn.prepare("SELECT game_id, started_at, alarm_minutes FROM timers")?;
         let mut rows = statement.query([])?;
         let mut timers = HashMap::new();
         while let Some(row) = rows.next()? {
             let started = Timestamp::from_second(row.get(1)?).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Integer, Box::new(e))
             })?;
-            timers.insert(row.get(0)?, started);
+            timers.insert(row.get(0)?, Timer::new(started, row.get(2)?));
         }
         Ok(timers)
     }
 
     /// Starts (or restarts) the timer for a game.
-    pub fn start_timer(&self, game_id: GameId, started_at: Timestamp) -> rusqlite::Result<()> {
+    pub fn start_timer(&self, game_id: GameId, timer: &Timer) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO timers (game_id, started_at) VALUES (?1, ?2)
-             ON CONFLICT(game_id) DO UPDATE SET started_at = excluded.started_at",
-            (game_id, started_at.as_second()),
+            "INSERT INTO timers (game_id, started_at, alarm_minutes) VALUES (?1, ?2, ?3)
+             ON CONFLICT(game_id) DO UPDATE
+                 SET started_at = excluded.started_at, alarm_minutes = excluded.alarm_minutes",
+            (game_id, timer.started.as_second(), timer.alarm_minutes),
+        )?;
+        Ok(())
+    }
+
+    /// Changes (or clears) a running timer's alarm.
+    pub fn set_timer_alarm(&self, game_id: GameId, alarm_minutes: Option<u32>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE timers SET alarm_minutes = ?2 WHERE game_id = ?1",
+            (game_id, alarm_minutes),
         )?;
         Ok(())
     }

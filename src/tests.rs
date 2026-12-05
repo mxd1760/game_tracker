@@ -526,7 +526,7 @@ fn legacy_database_is_copied_once() {
 
 // ---- Play sessions (#43) ----
 
-use crate::sessions::{Session, SessionSource};
+use crate::sessions::{Session, SessionSource, Timer};
 use jiff::{Timestamp, civil::date};
 
 fn session(game_id: GameId, minutes: u32) -> Session {
@@ -578,7 +578,7 @@ fn logging_saves_the_gap_answer_and_stops_the_timer_together() {
     let repo = new_repo();
     let mut game = GameListing::from_title("Celeste".to_string());
     let id = repo.save_game(&mut game, None).unwrap();
-    repo.start_timer(id, Timestamp::from_second(1_000).unwrap()).unwrap();
+    repo.start_timer(id, &Timer::new(Timestamp::from_second(1_000).unwrap(), None)).unwrap();
 
     game.metadata.push(GameMetadata::PersonalRating(None, 9));
     let mut s = session(id, 20);
@@ -596,7 +596,7 @@ fn failed_log_changes_nothing() {
     let mut game = GameListing::from_title("Atomic".to_string());
     let id = repo.save_game(&mut game, None).unwrap();
     let started = Timestamp::from_second(1_000).unwrap();
-    repo.start_timer(id, started).unwrap();
+    repo.start_timer(id, &Timer::new(started, None)).unwrap();
 
     // The game update fails after the session row was written.
     repo.conn
@@ -611,7 +611,7 @@ fn failed_log_changes_nothing() {
 
     assert_eq!(s.id, None);
     assert!(repo.get_all_sessions().unwrap().is_empty());
-    assert_eq!(repo.get_timers().unwrap()[&id], started);
+    assert_eq!(repo.get_timers().unwrap()[&id].started, started);
     assert!(repo.get_all_games().unwrap()[&id].metadata.is_empty());
 }
 
@@ -622,7 +622,7 @@ fn deleting_a_game_removes_its_sessions_and_timer() {
     let gone = repo.save_game(&mut GameListing::from_title("Gone".to_string()), None).unwrap();
     repo.log_session(&mut session(keep, 10), None, false).unwrap();
     repo.log_session(&mut session(gone, 10), None, false).unwrap();
-    repo.start_timer(gone, Timestamp::now()).unwrap();
+    repo.start_timer(gone, &Timer::new(Timestamp::now(), Some(30))).unwrap();
 
     repo.remove_game(gone).unwrap();
     let sessions = repo.get_all_sessions().unwrap();
@@ -634,11 +634,17 @@ fn deleting_a_game_removes_its_sessions_and_timer() {
 fn timers_and_settings_persist() {
     let repo = new_repo();
     let id = repo.save_game(&mut GameListing::from_title("G".to_string()), None).unwrap();
-    let t1 = Timestamp::from_second(1_000).unwrap();
-    let t2 = Timestamp::from_second(2_000).unwrap();
-    repo.start_timer(id, t1).unwrap();
-    repo.start_timer(id, t2).unwrap();
-    assert_eq!(repo.get_timers().unwrap()[&id], t2, "restarting replaces the start time");
+    let t1 = Timer::new(Timestamp::from_second(1_000).unwrap(), Some(60));
+    let t2 = Timer::new(Timestamp::from_second(2_000).unwrap(), None);
+    repo.start_timer(id, &t1).unwrap();
+    assert_eq!(repo.get_timers().unwrap()[&id], t1);
+    repo.start_timer(id, &t2).unwrap();
+    assert_eq!(repo.get_timers().unwrap()[&id], t2, "restarting replaces the start and alarm");
+
+    // A snoozed alarm is saved.
+    repo.set_timer_alarm(id, Some(75)).unwrap();
+    assert_eq!(repo.get_timers().unwrap()[&id].alarm_minutes, Some(75));
+    assert!(repo.set_timer_alarm(id, Some(0)).is_err(), "an alarm is at least a minute");
     repo.stop_timer(id).unwrap();
     assert!(repo.get_timers().unwrap().is_empty());
 
@@ -799,7 +805,11 @@ fn version_2_database_upgrades_to_platforms() {
         repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
         // Pretend it was written by the version-2 build.
         repo.conn
-            .execute_batch("DROP TABLE game_platforms; DROP TABLE platforms; PRAGMA user_version = 2;")
+            .execute_batch(
+                "DROP TABLE game_platforms; DROP TABLE platforms;
+                 ALTER TABLE sessions DROP COLUMN start_time; ALTER TABLE timers DROP COLUMN alarm_minutes;
+                 PRAGMA user_version = 2;",
+            )
             .unwrap();
     }
     let repo = GTRepository::open(&path).unwrap();
@@ -808,6 +818,94 @@ fn version_2_database_upgrades_to_platforms() {
     repo.save_game(&mut on("Celeste", &["Steam"]), Some(id)).unwrap();
     assert_eq!(repo.get_all_games().unwrap()[&id].platforms, vec!["Steam"]);
     assert!(backup_path(&path, 2).exists());
+}
+
+#[test]
+fn version_3_database_upgrades_to_start_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    let game_id;
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let repo = GTRepository::init_repo(conn).unwrap();
+        game_id = repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        // Pretend it was written by the version-3 build, with one session.
+        repo.conn
+            .execute_batch(
+                "ALTER TABLE sessions DROP COLUMN start_time; ALTER TABLE timers DROP COLUMN alarm_minutes;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        repo.conn
+            .execute(
+                "INSERT INTO sessions (game_id, played_on, minutes, logged_at)
+                 VALUES (?1, '2026-12-01', 30, 0)",
+                (game_id,),
+            )
+            .unwrap();
+    }
+    let repo = GTRepository::open(&path).unwrap();
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
+    let old = &repo.get_all_sessions().unwrap()[&game_id][0];
+    assert_eq!((old.played_on, old.start_time), (date(2026, 12, 1), None));
+    assert!(backup_path(&path, 3).exists());
+}
+
+#[test]
+fn version_4_database_upgrades_to_timer_alarms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    let game_id;
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let repo = GTRepository::init_repo(conn).unwrap();
+        game_id = repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        // Pretend it was written by the version-4 build, with a running timer.
+        repo.conn
+            .execute_batch("ALTER TABLE timers DROP COLUMN alarm_minutes; PRAGMA user_version = 4;")
+            .unwrap();
+        repo.conn.execute("INSERT INTO timers (game_id, started_at) VALUES (?1, 1000)", (game_id,)).unwrap();
+    }
+    let repo = GTRepository::open(&path).unwrap();
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
+    let started = Timestamp::from_second(1_000).unwrap();
+    assert_eq!(repo.get_timers().unwrap()[&game_id], Timer::new(started, None));
+    assert!(backup_path(&path, 4).exists());
+}
+
+#[test]
+fn session_start_times_round_trip() {
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("Hades".to_string()), None).unwrap();
+    let mut morning = session(id, 20);
+    morning.start_time = Some(jiff::civil::time(9, 5, 0, 0));
+    let mut evening = session(id, 20);
+    evening.start_time = Some(jiff::civil::time(21, 40, 0, 0));
+    let mut untimed = session(id, 20);
+    for s in [&mut morning, &mut evening, &mut untimed] {
+        repo.log_session(s, None, false).unwrap();
+    }
+    let stored: Vec<Option<String>> = repo
+        .conn
+        .prepare("SELECT start_time FROM sessions ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(stored, vec![Some("09:05".to_string()), Some("21:40".to_string()), None]);
+    assert_eq!(
+        repo.get_all_sessions().unwrap()[&id],
+        vec![evening.clone(), morning.clone(), untimed.clone()],
+        "same day: latest start first, untimed last"
+    );
+
+    // Editing can clear a start time.
+    evening.start_time = None;
+    repo.log_session(&mut evening, None, false).unwrap();
+    let loaded = repo.get_all_sessions().unwrap();
+    let reloaded = loaded[&id].iter().find(|s| s.id == evening.id).unwrap();
+    assert_eq!(reloaded.start_time, None);
 }
 
 #[test]
