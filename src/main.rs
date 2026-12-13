@@ -24,7 +24,12 @@ const APP_NAME: &str = "Game Tracker";
 const DB_FILE: &str = "games.db";
 
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions::default();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("assets/icon.png is a valid PNG");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_icon(icon),
+        ..Default::default()
+    };
 
     let opened = database_path().and_then(|path| {
         GTRepository::open(&path)
