@@ -923,3 +923,30 @@ fn failed_save_keeps_new_platforms_out() {
     assert!(repo.get_platforms().unwrap().0.is_empty());
     assert!(repo.get_all_games().unwrap().is_empty());
 }
+
+// ---- Play statuses (#41) ----
+
+#[test]
+fn play_status_is_saved_changed_and_cleared() {
+    use crate::play_status::{PlayStatus, StatusEntry};
+    use jiff::civil::date;
+    let repo = new_repo();
+    let mut game = GameListing::from_title("Hades".to_string());
+    game.set_status(Some(PlayStatus::Playing), date(2026, 12, 1));
+    let id = repo.save_game(&mut game, None).unwrap();
+    let loaded = &repo.get_all_games().unwrap()[&id];
+    assert_eq!(loaded.status(), Some(StatusEntry { status: PlayStatus::Playing, since: Some(date(2026, 12, 1)) }));
+
+    // Changing it updates the same row rather than adding a second status.
+    let mut game = loaded.clone();
+    game.set_status(Some(PlayStatus::Completed), date(2026, 12, 12));
+    repo.save_game(&mut game, Some(id)).unwrap();
+    let loaded = &repo.get_all_games().unwrap()[&id];
+    assert_eq!(loaded.status().map(|s| (s.status, s.since)), Some((PlayStatus::Completed, Some(date(2026, 12, 12)))));
+    assert_eq!(loaded.metadata.len(), 1);
+
+    let mut game = loaded.clone();
+    game.set_status(None, date(2026, 12, 12));
+    repo.save_game(&mut game, Some(id)).unwrap();
+    assert!(repo.get_all_games().unwrap()[&id].metadata.is_empty());
+}

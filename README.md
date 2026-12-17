@@ -51,3 +51,16 @@ Use as few or as many as are useful to you. "Console" can be a single platform i
 - If you already used tags for this, **Turn a tag into a platform** moves every game with that tag over in one step.
 - Search with `platform:steam`, or `platform:"switch 2"` for names with spaces. Clicking a platform on a game does
   this for you.
+
+## Play status
+
+A game's status says where you are with it: **Unplayed**, **▶ Playing**, **⏸ Paused**, **✔ Completed** or
+**✖ Abandoned**. *Playing* means you're actively committed to it; *Paused* means started but not right now,
+including when you're waiting on something. A completed game can still be played again.
+
+- You don't have to set one. Without a status, Game Tracker guesses from the playtime: *Unplayed* if the game
+  has no playtime or sessions, otherwise *Started*. Guesses are shown greyed out.
+- Click the status on a game to change it, or pick it in **Edit**. The date it was set is saved with it
+  ("since Dec 1, 2026"), and you can change that date in Edit, e.g. to when you really finished the game.
+- The list shows the status as an icon next to the title.
+- Search with `status:paused`. `status:unplayed` and `status:started` include games whose status is guessed.

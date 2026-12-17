@@ -14,6 +14,7 @@ use crate::{
     gt_repository::GTRepository,
     launch,
     library::{self, SortOrder, TermKind},
+    play_status::{self, PlayStatus},
     platform_view::{self, PlatformAction, PlatformManager},
     platforms::Platforms,
     session_view::{self, GamePicker, HistoryAction, LogAction, LogForm, PickedGame, PickerOptions},
@@ -599,6 +600,24 @@ impl GameTrackerApp {
         }
     }
 
+    /// Sets (or clears) a game's play status and saves it right away, without
+    /// going through the edit form.
+    fn set_status(&mut self, id: GameId, status: Option<PlayStatus>) {
+        let Some(mut game) = self.games.get(&id).cloned() else { return };
+        game.set_status(status, Self::today());
+        match self.repo.save_game(&mut game, Some(id)) {
+            Ok(_) => {
+                self.info(match status {
+                    Some(status) => format!("Marked \"{}\" as {}.", game.title, status.label()),
+                    None => format!("Cleared the status of \"{}\".", game.title),
+                });
+                self.games.insert(id, game);
+                self.refresh_list();
+            }
+            Err(e) => self.error(format!("Could not save the status: {e}")),
+        }
+    }
+
     fn delete_selected(&mut self) {
         let Some(id) = self.selected_game else { return };
         match self.repo.remove_game(id) {
@@ -896,6 +915,7 @@ impl GameTrackerApp {
                             TermKind::Platform => {
                                 self.platforms.0.iter().map(|p| p.name.as_str()).collect()
                             }
+                            TermKind::Status => play_status::SEARCH_KEYS.to_vec(),
                         };
                         library::rank_matches(&names, &term.typed)
                     }
@@ -916,9 +936,11 @@ impl GameTrackerApp {
                         )
                         .on_hover_text(
                             "Words must all match the title. Use tag:name to match a tag, \
-                             platform:name for a platform, quotes around words with spaces, \
-                             and | between alternatives, e.g.  tag:rpg | platform:\"switch 2\"\n\
-                             Typing tag: or platform: suggests names; Tab completes.",
+                             platform:name for a platform, status:paused for a play status \
+                             (status:started finds played games without a status), quotes \
+                             around words with spaces, and | between alternatives, \
+                             e.g.  tag:rpg | platform:\"switch 2\"\n\
+                             Typing tag:, platform: or status: suggests names; Tab completes.",
                         );
                     changed |= search.changed();
                     search_id = Some(search.id);
@@ -979,13 +1001,19 @@ impl GameTrackerApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for id in &self.game_list {
                         let selected = Some(*id) == self.selected_game;
-                        let title = &self.games[id].title;
-                        let label = if self.timers.contains_key(id) {
-                            format!("⏱ {title}")
-                        } else {
-                            title.clone()
-                        };
-                        if ui.selectable_label(selected, label).clicked() {
+                        let game = &self.games[id];
+                        let status = game.status().map(|s| s.status);
+                        let icon = status.and_then(PlayStatus::icon);
+                        let label = [self.timers.contains_key(id).then_some("⏱"), icon, Some(game.title.as_str())]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let mut item = ui.selectable_label(selected, label);
+                        if let (Some(status), Some(_)) = (status, icon) {
+                            item = item.on_hover_text(status.label());
+                        }
+                        if item.clicked() {
                             clicked = Some(if selected { None } else { Some(*id) });
                         }
                     }
@@ -1036,7 +1064,13 @@ impl GameTrackerApp {
             };
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(draft) = &mut self.draft {
-                    match game_view::edit_form(ui, draft, &self.platforms, &self.tags, &mut self.edit_inputs) {
+                    let info = game_view::EditInfo {
+                        platforms: &self.platforms,
+                        tags: &self.tags,
+                        stats: self.stats.get(&id).copied().unwrap_or_default(),
+                        today: Self::today(),
+                    };
+                    match game_view::edit_form(ui, draft, &info, &mut self.edit_inputs) {
                         Some(EditAction::Save) => {
                             self.save_draft();
                         }
@@ -1068,6 +1102,7 @@ impl GameTrackerApp {
                             self.refresh_list();
                         }
                         Some(DetailAction::LogSession) => self.open_log_form(id, None),
+                        Some(DetailAction::SetStatus(status)) => self.set_status(id, status),
                         Some(DetailAction::StartTimer(alarm)) => self.start_timer(id, alarm),
                         Some(DetailAction::StopTimer) => {
                             let started = self.timers.get(&id).map(|t| t.started);

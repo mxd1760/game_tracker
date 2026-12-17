@@ -6,6 +6,7 @@ use jiff::{Timestamp, civil::Date};
 
 use crate::game_listing::{GameListing, GameMetadata, MAX_RATING, WebLink, format_playtime};
 use crate::platform_view::platform_picker;
+use crate::play_status::{PlayStatus, ShownStatus, guessed_status, shown_status};
 use crate::platforms::Platforms;
 use crate::suggest_view::name_input;
 
@@ -25,6 +26,8 @@ pub enum DetailAction {
     /// Show only games on this platform.
     FilterByPlatform(String),
     LogSession,
+    /// Set the play status right away (`None` clears it).
+    SetStatus(Option<PlayStatus>),
     /// Start the timer, with a reminder after this many minutes.
     StartTimer(Option<u32>),
     /// Stop the timer and open the log dialog with the measured time.
@@ -129,6 +132,40 @@ pub fn show_details(
     ui.separator();
 
     egui::Grid::new("game_details").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+        ui.label("Status");
+        ui.horizontal(|ui| {
+            let shown = shown_status(game, &info.stats);
+            let text = egui::RichText::new(shown.label());
+            let menu = ui.menu_button(if shown.is_guess() { text.weak().italics() } else { text }, |ui| {
+                let current = game.status().map(|s| s.status);
+                for status in PlayStatus::ALL {
+                    if ui.selectable_label(current == Some(status), status.icon_label()).clicked() {
+                        action = Some(DetailAction::SetStatus(Some(status)));
+                        ui.close();
+                    }
+                }
+                if current.is_some() {
+                    ui.separator();
+                    if ui.button("Clear status").clicked() {
+                        action = Some(DetailAction::SetStatus(None));
+                        ui.close();
+                    }
+                }
+            });
+            menu.response.on_hover_text(if shown.is_guess() {
+                "No status set: this is a guess from the playtime. Click to set one."
+            } else {
+                "Click to change"
+            });
+            if let ShownStatus::Set(entry) = shown
+                && let Some(since) = entry.since
+            {
+                ui.weak(format!("since {}", short_date(since)))
+                    .on_hover_text(relative_day(since, info.today));
+            }
+        });
+        ui.end_row();
+
         ui.label("Platforms");
         if game.platforms.is_empty() {
             ui.weak("—");
@@ -219,6 +256,57 @@ pub fn show_details(
     action
 }
 
+/// The status picker and its date. Picking a different status dates it today;
+/// the date can then be changed, e.g. to when a game was really completed.
+fn status_editor(ui: &mut egui::Ui, draft: &mut GameListing, info: &EditInfo) {
+    let current = draft.status().map(|s| s.status);
+    let unset = match guessed_status(draft, &info.stats) {
+        ShownStatus::GuessedStarted => "Not set (guess: Started)",
+        _ => "Not set (guess: Unplayed)",
+    };
+    let mut chosen = current;
+    egui::ComboBox::from_id_salt("status")
+        .selected_text(chosen.map_or(unset.to_owned(), PlayStatus::icon_label))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut chosen, None, unset);
+            for status in PlayStatus::ALL {
+                ui.selectable_value(&mut chosen, Some(status), status.icon_label());
+            }
+        });
+    if chosen != current {
+        draft.set_status(chosen, info.today);
+    }
+
+    let entry = draft.metadata.iter_mut().find_map(|m| match m {
+        GameMetadata::Status(_, entry) => Some(entry),
+        _ => None,
+    });
+    if let Some(entry) = entry {
+        match &mut entry.since {
+            Some(since) => {
+                ui.label("since");
+                ui.add(
+                    egui_extras::DatePickerButton::new(since)
+                        .id_salt("status_since")
+                        .calendar_week(false)
+                        .start_end_years(2000..=info.today.year()),
+                );
+                *since = (*since).min(info.today);
+            }
+            None => {
+                if ui.small_button("+ Date").on_hover_text("When the status was set").clicked() {
+                    entry.since = Some(info.today);
+                }
+            }
+        }
+    }
+}
+
+/// e.g. "Dec 1, 2026".
+fn short_date(date: Date) -> String {
+    date.strftime("%b %-d, %Y").to_string()
+}
+
 fn show_unreadable(ui: &mut egui::Ui, game: &GameListing) {
     let unknown: Vec<_> = game
         .metadata
@@ -253,14 +341,23 @@ pub struct EditInputs {
     pub tag: String,
 }
 
-/// `tags` is every tag in the library, most used first, for suggestions.
+/// What the edit form needs to know besides the game being edited.
+pub struct EditInfo<'a> {
+    pub platforms: &'a Platforms,
+    /// Every tag in the library, most used first, for suggestions.
+    pub tags: &'a [String],
+    /// The game's logged sessions, for the guessed status.
+    pub stats: SessionStats,
+    pub today: Date,
+}
+
 pub fn edit_form(
     ui: &mut egui::Ui,
     draft: &mut GameListing,
-    platforms: &Platforms,
-    tags: &[String],
+    info: &EditInfo,
     inputs: &mut EditInputs,
 ) -> Option<EditAction> {
+    let (platforms, tags) = (info.platforms, info.tags);
     let mut action = None;
     let mut remove: Option<usize> = None;
 
@@ -279,6 +376,12 @@ pub fn edit_form(
     let launchable = platforms.is_launchable(draft);
 
     egui::Grid::new("game_edit").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+        ui.label("Status").on_hover_text(
+            "Where you are with this game. Without a status, one is guessed from the playtime.",
+        );
+        ui.horizontal(|ui| status_editor(ui, draft, info));
+        ui.end_row();
+
         // Single-valued fields: one row each, or an "add" button when absent.
         let mut has = (false, false, false);
         for (i, item) in draft.metadata.iter_mut().enumerate() {

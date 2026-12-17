@@ -1,6 +1,9 @@
 //! The game data model. Kept free of UI code so it can be unit tested.
 
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
+
+use crate::play_status::{PlayStatus, StatusEntry};
 
 pub type GameId = i64;
 pub type MetaId = i64;
@@ -16,6 +19,8 @@ pub enum GameMetadata {
     /// Whole minutes played.
     TimePlayed(Option<MetaId>, u64),
     WebsiteLink(Option<MetaId>, WebLink),
+    /// Play status (#41). At most one per game.
+    Status(Option<MetaId>, StatusEntry),
     /// A row this version can't interpret (unknown type, or a value that fails to
     /// parse). Kept as-is so that saving the game never destroys data.
     Unknown(Option<MetaId>, String, String),
@@ -32,6 +37,7 @@ pub const TIME_PLAYED: &str = "TIME_PLAYED";
 pub const PERSONAL_RATING: &str = "PERSONAL_RATING";
 pub const LAUNCH_COMMAND: &str = "LAUNCH_COMMAND";
 pub const TAG: &str = "TAG";
+pub const STATUS: &str = "STATUS";
 
 impl GameMetadata {
     /// Builds metadata from a database row. Never panics: anything unreadable
@@ -44,6 +50,7 @@ impl GameMetadata {
             PERSONAL_RATING => v.parse().ok().map(|r| GameMetadata::PersonalRating(id, r)),
             LAUNCH_COMMAND => Some(GameMetadata::LaunchCommand(id, v.to_owned())),
             TAG => Some(GameMetadata::Tag(id, v.to_owned())),
+            STATUS => StatusEntry::decode(v).map(|s| GameMetadata::Status(id, s)),
             _ => None,
         };
         decoded.unwrap_or_else(|| GameMetadata::Unknown(id, t.to_owned(), v.to_owned()))
@@ -57,6 +64,7 @@ impl GameMetadata {
             GameMetadata::PersonalRating(_, v) => (PERSONAL_RATING, v.to_string()),
             GameMetadata::TimePlayed(_, v) => (TIME_PLAYED, v.to_string()),
             GameMetadata::WebsiteLink(_, v) => (WEBSITE, serde_json::to_string(v)?),
+            GameMetadata::Status(_, v) => (STATUS, v.encode()?),
             GameMetadata::Unknown(_, t, v) => (t.as_str(), v.clone()),
         })
     }
@@ -68,6 +76,7 @@ impl GameMetadata {
             | GameMetadata::PersonalRating(id, _)
             | GameMetadata::TimePlayed(id, _)
             | GameMetadata::WebsiteLink(id, _)
+            | GameMetadata::Status(id, _)
             | GameMetadata::Unknown(id, _, _) => *id,
         }
     }
@@ -79,6 +88,7 @@ impl GameMetadata {
             | GameMetadata::PersonalRating(id, _)
             | GameMetadata::TimePlayed(id, _)
             | GameMetadata::WebsiteLink(id, _)
+            | GameMetadata::Status(id, _)
             | GameMetadata::Unknown(id, _, _) => id,
         }
     }
@@ -122,6 +132,37 @@ impl GameListing {
         })
     }
 
+    /// The play status the user set, if any. See `crate::play_status::shown_status`
+    /// for what to show when there's none.
+    pub fn status(&self) -> Option<StatusEntry> {
+        self.metadata.iter().find_map(|m| match m {
+            GameMetadata::Status(_, s) => Some(*s),
+            _ => None,
+        })
+    }
+
+    /// Sets (or with `None`, clears) the play status. A new status is dated
+    /// `today`; setting the status the game already has keeps its date.
+    pub fn set_status(&mut self, status: Option<PlayStatus>, today: Date) {
+        let existing = self.metadata.iter().position(|m| matches!(m, GameMetadata::Status(..)));
+        match (status, existing) {
+            (None, Some(i)) => {
+                self.metadata.remove(i);
+            }
+            (None, None) => {}
+            (Some(status), Some(i)) => {
+                if let GameMetadata::Status(_, entry) = &mut self.metadata[i]
+                    && entry.status != status
+                {
+                    *entry = StatusEntry { status, since: Some(today) };
+                }
+            }
+            (Some(status), None) => {
+                self.metadata.push(GameMetadata::Status(None, StatusEntry { status, since: Some(today) }));
+            }
+        }
+    }
+
     pub fn tags(&self) -> impl Iterator<Item = &str> {
         self.metadata.iter().filter_map(|m| match m {
             GameMetadata::Tag(_, t) => Some(t.as_str()),
@@ -137,7 +178,8 @@ impl GameListing {
 
     /// Cleans up user input before saving: trims text, drops empty tags,
     /// platforms, links and launch commands, removes duplicate tags and platforms
-    /// (ignoring case), names unnamed links after their URL, and clamps the rating.
+    /// (ignoring case), names unnamed links after their URL, clamps the rating,
+    /// and keeps only the first play status.
     pub fn tidy(&mut self) {
         self.title = self.title.trim().to_owned();
         let mut seen_platforms: Vec<String> = Vec::new();
@@ -151,6 +193,7 @@ impl GameListing {
             true
         });
         let mut seen_tags: Vec<String> = Vec::new();
+        let mut seen_status = false;
         self.metadata.retain_mut(|m| match m {
             GameMetadata::Tag(_, t) => {
                 *t = t.trim().to_owned();
@@ -177,6 +220,7 @@ impl GameListing {
                 *r = (*r).min(MAX_RATING);
                 true
             }
+            GameMetadata::Status(..) => !std::mem::replace(&mut seen_status, true),
             GameMetadata::TimePlayed(..) | GameMetadata::Unknown(..) => true,
         });
     }
@@ -214,6 +258,11 @@ mod tests {
             GameMetadata::decode("FUTURE_TYPE", "x", 4),
             GameMetadata::Unknown(Some(4), "FUTURE_TYPE".into(), "x".into())
         );
+        assert_eq!(
+            GameMetadata::decode(STATUS, r#"{"status":"wishlist"}"#, 5),
+            GameMetadata::Unknown(Some(5), STATUS.into(), r#"{"status":"wishlist"}"#.into()),
+            "a status this version doesn't know is kept"
+        );
     }
 
     #[test]
@@ -225,6 +274,10 @@ mod tests {
             GameMetadata::TimePlayed(Some(4), 125),
             GameMetadata::WebsiteLink(Some(5), WebLink { name: "Wiki".into(), url: "https://x".into() }),
             GameMetadata::Unknown(Some(6), "OTHER".into(), "kept".into()),
+            GameMetadata::Status(
+                Some(7),
+                StatusEntry { status: PlayStatus::Paused, since: Some(jiff::civil::date(2026, 12, 12)) },
+            ),
         ];
         for item in items {
             let (t, v) = item.encode().unwrap();
@@ -256,6 +309,39 @@ mod tests {
                 GameMetadata::WebsiteLink(None, WebLink { name: "https://a".into(), url: "https://a".into() }),
             ]
         );
+    }
+
+    #[test]
+    fn setting_a_status_dates_it_and_keeps_one() {
+        use jiff::civil::date;
+        let mut game = GameListing::from_title("G".into());
+        game.set_status(Some(PlayStatus::Playing), date(2026, 12, 1));
+        game.set_status(Some(PlayStatus::Playing), date(2026, 12, 5));
+        assert_eq!(
+            game.status(),
+            Some(StatusEntry { status: PlayStatus::Playing, since: Some(date(2026, 12, 1)) }),
+            "setting the same status keeps its date"
+        );
+
+        // A saved row keeps its id when the status changes, so it's updated in place.
+        game.metadata = vec![GameMetadata::Status(Some(9), game.status().unwrap())];
+        game.set_status(Some(PlayStatus::Completed), date(2026, 12, 12));
+        assert_eq!(
+            game.metadata,
+            vec![GameMetadata::Status(
+                Some(9),
+                StatusEntry { status: PlayStatus::Completed, since: Some(date(2026, 12, 12)) }
+            )]
+        );
+
+        game.metadata.push(GameMetadata::Status(None, StatusEntry { status: PlayStatus::Paused, since: None }));
+        game.tidy();
+        assert_eq!(game.status().map(|s| s.status), Some(PlayStatus::Completed));
+        assert_eq!(game.metadata.len(), 1, "tidy keeps only the first status");
+
+        game.set_status(None, date(2026, 12, 12));
+        assert_eq!(game.status(), None);
+        assert!(game.metadata.is_empty());
     }
 
     #[test]

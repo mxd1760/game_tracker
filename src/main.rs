@@ -10,6 +10,7 @@ mod game_view;
 mod gt_repository;
 mod launch;
 mod library;
+mod play_status;
 mod platform_view;
 mod platforms;
 mod session_view;

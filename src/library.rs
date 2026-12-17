@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use crate::game_listing::{GameId, GameListing};
+use crate::play_status::{PlayStatus, shown_status};
 use crate::sessions::{SessionStats, total_playtime};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -40,9 +41,11 @@ impl SortOrder {
 ///
 /// Syntax: space-separated terms must all match (AND); `|` separates
 /// alternatives (OR). A term matches the title, or with a `tag:` prefix a tag,
-/// or with a `platform:` prefix a platform.
-/// Matching is case-insensitive and by substring. `stats` holds each game's
-/// logged sessions (games without any may be missing).
+/// with a `platform:` prefix a platform, or with a `status:` prefix the play
+/// status shown for the game (a guessed one too: `status:unplayed`, `status:started`).
+/// Matching is case-insensitive and by substring, except platforms and
+/// statuses, which must match exactly. `stats` holds each game's logged
+/// sessions (games without any may be missing).
 pub fn filter_and_sort(
     games: &HashMap<GameId, GameListing>,
     stats: &HashMap<GameId, SessionStats>,
@@ -57,11 +60,12 @@ pub fn filter_and_sort(
 
     let mut ids: Vec<GameId> = games
         .iter()
-        .filter(|(_, game)| {
+        .filter(|(id, game)| {
+            let stats = stats.get(id).copied().unwrap_or_default();
             alternatives.is_empty()
                 || alternatives
                     .iter()
-                    .any(|terms| terms.iter().all(|term| matches_term(game, term)))
+                    .any(|terms| terms.iter().all(|term| matches_term(game, &stats, term)))
         })
         .map(|(&id, _)| id)
         .collect();
@@ -69,12 +73,15 @@ pub fn filter_and_sort(
     ids
 }
 
-fn matches_term(game: &GameListing, term: &str) -> bool {
+fn matches_term(game: &GameListing, stats: &SessionStats, term: &str) -> bool {
     if let Some(tag) = term.strip_prefix("tag:") {
         game.tags().any(|t| t.to_lowercase().contains(tag))
     } else if let Some(platform) = term.strip_prefix("platform:") {
         // Exact, so "Switch" doesn't also list "Switch 2" games.
         game.platforms.iter().any(|p| p.to_lowercase() == platform)
+    } else if let Some(status) = term.strip_prefix("status:") {
+        // Exact, so "status:p" doesn't mix Playing and Paused.
+        shown_status(game, stats).search_key() == status
     } else {
         game.title.to_lowercase().contains(term)
     }
@@ -150,18 +157,22 @@ pub fn rank_matches<'a>(names: &[&'a str], query: &str) -> Vec<&'a str> {
 pub enum TermKind {
     Tag,
     Platform,
+    Status,
 }
 
 impl TermKind {
+    const ALL: [TermKind; 3] = [TermKind::Tag, TermKind::Platform, TermKind::Status];
+
     fn prefix(self) -> &'static str {
         match self {
             TermKind::Tag => "tag:",
             TermKind::Platform => "platform:",
+            TermKind::Status => "status:",
         }
     }
 }
 
-/// A `tag:` or `platform:` term being typed at the end of a search.
+/// A `tag:`, `platform:` or `status:` term being typed at the end of a search.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PartialTerm {
     pub kind: TermKind,
@@ -171,7 +182,7 @@ pub struct PartialTerm {
     pub typed: String,
 }
 
-/// Finds the `tag:`/`platform:` term at the end of `expression`, if one is
+/// Finds the `tag:`/`platform:`/`status:` term at the end of `expression`, if one is
 /// being typed. A finished term (followed by a space) doesn't count.
 pub fn partial_term(expression: &str) -> Option<PartialTerm> {
     let mut start = 0;
@@ -185,7 +196,7 @@ pub fn partial_term(expression: &str) -> Option<PartialTerm> {
     }
     let term = &expression[start..];
     let lower = term.to_lowercase();
-    [TermKind::Tag, TermKind::Platform].into_iter().find_map(|kind| {
+    TermKind::ALL.into_iter().find_map(|kind| {
         lower.starts_with(kind.prefix()).then(|| PartialTerm {
             kind,
             start,
@@ -240,10 +251,10 @@ pub fn sort_games(
 /// The games most worth suggesting right now, best first, at most `limit`.
 /// Used where the user picks a game, such as the general "Log session" dialog.
 ///
-/// PLACEHOLDER RANKING: recently played games first, then recently added
-/// ones. This is the hook for smarter prioritization later: play statuses
-/// (#41, e.g. put "active" games first and leave out "abandoned"), user-defined
-/// priority expressions (#8) and dashboards (#42).
+/// PLACEHOLDER RANKING: games set to Playing (#41) first, then recently played
+/// games, then recently added ones; Completed and Abandoned games last. This
+/// is the hook for smarter prioritization later: the Pick page (#54),
+/// user-defined priority expressions (#8) and dashboards (#42).
 pub fn recently_relevant_games(
     games: &HashMap<GameId, GameListing>,
     stats: &HashMap<GameId, SessionStats>,
@@ -251,8 +262,13 @@ pub fn recently_relevant_games(
 ) -> Vec<GameId> {
     let mut ids: Vec<GameId> = games.keys().copied().collect();
     let last_played = |id: &GameId| stats.get(id).and_then(|s| s.last_played);
-    // Played games by most recent day; never-played ones after, newest first.
-    ids.sort_by_key(|id| (Reverse(last_played(id)), Reverse(*id)));
+    let group = |id: &GameId| match games[id].status().map(|s| s.status) {
+        Some(PlayStatus::Playing) => 0,
+        Some(PlayStatus::Completed | PlayStatus::Abandoned) => 2,
+        _ => 1,
+    };
+    // Within a group: played games by most recent day; never-played ones after, newest first.
+    ids.sort_by_key(|id| (group(id), Reverse(last_played(id)), Reverse(*id)));
     ids.truncate(limit);
     ids
 }
@@ -427,6 +443,48 @@ mod tests {
         assert_eq!(recently_relevant_games(&lib, &stats, 10), vec![3, 1, 4, 2]);
         assert_eq!(recently_relevant_games(&lib, &stats, 2), vec![3, 1]);
         assert_eq!(recently_relevant_games(&lib, &HashMap::new(), 10), vec![4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn status_terms_match_set_and_guessed_statuses() {
+        use crate::sessions::SessionStats;
+        use jiff::civil::date;
+        let mut lib = library();
+        let today = date(2026, 12, 12);
+        lib.get_mut(&1).unwrap().set_status(Some(PlayStatus::Paused), today); // Portal 2
+        lib.get_mut(&4).unwrap().set_status(Some(PlayStatus::Playing), today); // Celeste
+        // Hades: no status, but a logged session. portal: no status, 200 min earlier playtime.
+        let stats = HashMap::from([(2, SessionStats { count: 1, minutes: 30, last_played: Some(today) })]);
+        let search = |q: &str| filter_and_sort(&lib, &stats, q, SortOrder::Title);
+        assert_eq!(search("status:paused"), vec![1]);
+        assert_eq!(search("STATUS:Playing | status:paused"), vec![4, 1]);
+        assert_eq!(search("status:started"), vec![2, 3], "guessed from sessions or playtime");
+        assert_eq!(search("status:p"), Vec::<GameId>::new(), "exact, not prefix");
+
+        lib.insert(5, game("Outer Wilds", &[], None, None));
+        let search = |q: &str| filter_and_sort(&lib, &stats, q, SortOrder::Title);
+        assert_eq!(search("status:unplayed"), vec![5]);
+        lib.get_mut(&5).unwrap().set_status(Some(PlayStatus::Unplayed), today);
+        assert_eq!(filter_and_sort(&lib, &stats, "status:unplayed", SortOrder::Title), vec![5], "set or guessed");
+
+        let t = partial_term("status:pa").unwrap();
+        assert_eq!((t.kind, t.typed.as_str()), (TermKind::Status, "pa"));
+        assert_eq!(complete_term("status:pa", &t, "paused"), "status:paused ");
+    }
+
+    #[test]
+    fn suggestions_put_playing_first_and_finished_games_last() {
+        use crate::sessions::SessionStats;
+        use jiff::civil::date;
+        let mut lib = library();
+        let today = date(2026, 12, 12);
+        lib.get_mut(&2).unwrap().set_status(Some(PlayStatus::Playing), today);
+        lib.get_mut(&3).unwrap().set_status(Some(PlayStatus::Completed), today);
+        lib.get_mut(&1).unwrap().set_status(Some(PlayStatus::Paused), today);
+        let played = |d| SessionStats { count: 1, minutes: 10, last_played: Some(date(2026, 11, d)) };
+        let stats = HashMap::from([(1, played(5)), (3, played(20))]);
+        // Hades (Playing), then Portal 2 (played) and Celeste (newest unplayed), then portal (Completed).
+        assert_eq!(recently_relevant_games(&lib, &stats, 10), vec![2, 1, 4, 3]);
     }
 
     #[test]
