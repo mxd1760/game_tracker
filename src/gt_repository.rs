@@ -9,12 +9,13 @@ use jiff::{
     civil::{Date, Time},
 };
 
+use crate::achievements::{Achievement, AchievementId, AchievementSource};
 use crate::game_listing::{GameId, GameListing, GameMetadata, MetaId, TAG};
 use crate::platforms::{Platform, PlatformId, Platforms};
 use crate::sessions::{Session, SessionId, SessionSource, Timer, sort_newest_first};
 
 /// Schema version this build writes. Stored in SQLite's `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// `MIGRATIONS[i]` upgrades the schema from version `i` to `i + 1`.
 ///
@@ -80,6 +81,21 @@ const MIGRATIONS: &[&str] = &["
 ", "
     -- Version 5: an optional alarm on a running timer, in minutes after it started.
     ALTER TABLE timers ADD COLUMN alarm_minutes INTEGER CHECK (alarm_minutes > 0);
+", "
+    -- Version 6: achievements. Personal goals and ones read from Steam's cache.
+    CREATE TABLE achievements (
+        id INTEGER PRIMARY KEY,
+        game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+        source TEXT NOT NULL DEFAULT 'personal',  -- 'personal' or 'steam'
+        external_id TEXT,                         -- Steam API name; NULL for personal goals
+        title TEXT NOT NULL CHECK (trim(title) <> ''),
+        description TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        unlocked_on TEXT,                         -- local date YYYY-MM-DD; NULL = not yet
+        created_at INTEGER NOT NULL,              -- unix seconds
+        UNIQUE (game_id, source, external_id)
+    );
+    CREATE INDEX achievements_game_id ON achievements(game_id);
 "];
 
 #[derive(Debug)]
@@ -538,6 +554,130 @@ impl GTRepository {
     pub fn stop_timer(&self, game_id: GameId) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM timers WHERE game_id = ?1", (game_id,))?;
         Ok(())
+    }
+
+    /// Every achievement, grouped by game, in the order they were added.
+    pub fn get_all_achievements(&self) -> RepoResult<HashMap<GameId, Vec<Achievement>>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, game_id, source, external_id, title, description, category, unlocked_on
+             FROM achievements ORDER BY id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut all: HashMap<GameId, Vec<Achievement>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let unlocked_on: Option<String> = row.get(7)?;
+            let unlocked_on: Option<Date> = unlocked_on.map(|d| d.parse()).transpose().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(e))
+            })?;
+            let a = Achievement {
+                id: Some(row.get(0)?),
+                game_id: row.get(1)?,
+                source: AchievementSource::parse(&row.get::<_, String>(2)?),
+                external_id: row.get(3)?,
+                title: row.get(4)?,
+                description: row.get(5)?,
+                category: row.get(6)?,
+                unlocked_on,
+            };
+            all.entry(a.game_id).or_default().push(a);
+        }
+        Ok(all)
+    }
+
+    /// Inserts (no id) or updates an achievement. Sets `a.id` on insert.
+    pub fn save_achievement(&self, a: &mut Achievement) -> RepoResult<AchievementId> {
+        let id = self.write_achievement_row(a)?;
+        a.id = Some(id);
+        Ok(id)
+    }
+
+    fn write_achievement_row(&self, a: &Achievement) -> RepoResult<AchievementId> {
+        let unlocked_on = a.unlocked_on.map(|d| d.to_string());
+        Ok(match a.id {
+            Some(id) => {
+                let changed = self.conn.execute(
+                    "UPDATE achievements SET title = ?2, description = ?3, category = ?4, unlocked_on = ?5
+                     WHERE id = ?1",
+                    (id, a.title.trim(), a.description.trim(), a.category.trim(), &unlocked_on),
+                )?;
+                if changed == 0 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows.into());
+                }
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO achievements
+                        (game_id, source, external_id, title, description, category, unlocked_on, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    (
+                        a.game_id,
+                        a.source.as_str(),
+                        &a.external_id,
+                        a.title.trim(),
+                        a.description.trim(),
+                        a.category.trim(),
+                        &unlocked_on,
+                        Timestamp::now().as_second(),
+                    ),
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        })
+    }
+
+    pub fn remove_achievement(&self, id: AchievementId) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM achievements WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Brings the Steam achievements of several games in line with what Steam's
+    /// cache says, in one transaction. `found` holds, per game, rows keyed by
+    /// Steam API name (see `achievements::steam_rows`). New ones are added;
+    /// existing ones get the new title/description. An unlock date that's
+    /// already stored is kept (so re-checking doesn't move it), and Steam
+    /// achievements no longer listed are left alone. Personal goals are never
+    /// touched. Returns (added, newly unlocked).
+    pub fn sync_steam_achievements(
+        &self,
+        found: &[(GameId, std::collections::BTreeMap<String, Achievement>)],
+    ) -> RepoResult<(usize, usize)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let existing = self.get_all_achievements()?;
+        let (mut added, mut unlocked) = (0, 0);
+        for (game_id, rows) in found {
+            let stored: HashMap<&str, &Achievement> = existing
+                .get(game_id)
+                .into_iter()
+                .flatten()
+                .filter(|a| a.source == AchievementSource::Steam)
+                .filter_map(|a| Some((a.external_id.as_deref()?, a)))
+                .collect();
+            for (api_name, row) in rows {
+                let mut row = row.clone();
+                match stored.get(api_name.as_str()) {
+                    Some(old) => {
+                        row.id = old.id;
+                        row.category = old.category.clone();
+                        if old.unlocked_on.is_some() {
+                            row.unlocked_on = old.unlocked_on;
+                        } else if row.unlocked_on.is_some() {
+                            unlocked += 1;
+                        }
+                        if row != **old {
+                            self.write_achievement_row(&row)?;
+                        }
+                    }
+                    None => {
+                        added += 1;
+                        unlocked += usize::from(row.unlocked_on.is_some());
+                        self.write_achievement_row(&row)?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok((added, unlocked))
     }
 
     pub fn get_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {

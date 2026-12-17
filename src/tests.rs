@@ -806,7 +806,7 @@ fn version_2_database_upgrades_to_platforms() {
         // Pretend it was written by the version-2 build.
         repo.conn
             .execute_batch(
-                "DROP TABLE game_platforms; DROP TABLE platforms;
+                "DROP TABLE achievements; DROP TABLE game_platforms; DROP TABLE platforms;
                  ALTER TABLE sessions DROP COLUMN start_time; ALTER TABLE timers DROP COLUMN alarm_minutes;
                  PRAGMA user_version = 2;",
             )
@@ -832,7 +832,7 @@ fn version_3_database_upgrades_to_start_times() {
         // Pretend it was written by the version-3 build, with one session.
         repo.conn
             .execute_batch(
-                "ALTER TABLE sessions DROP COLUMN start_time; ALTER TABLE timers DROP COLUMN alarm_minutes;
+                "DROP TABLE achievements; ALTER TABLE sessions DROP COLUMN start_time; ALTER TABLE timers DROP COLUMN alarm_minutes;
                  PRAGMA user_version = 3;",
             )
             .unwrap();
@@ -862,7 +862,7 @@ fn version_4_database_upgrades_to_timer_alarms() {
         game_id = repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
         // Pretend it was written by the version-4 build, with a running timer.
         repo.conn
-            .execute_batch("ALTER TABLE timers DROP COLUMN alarm_minutes; PRAGMA user_version = 4;")
+            .execute_batch("DROP TABLE achievements; ALTER TABLE timers DROP COLUMN alarm_minutes; PRAGMA user_version = 4;")
             .unwrap();
         repo.conn.execute("INSERT INTO timers (game_id, started_at) VALUES (?1, 1000)", (game_id,)).unwrap();
     }
@@ -949,4 +949,81 @@ fn play_status_is_saved_changed_and_cleared() {
     game.set_status(None, date(2026, 12, 12));
     repo.save_game(&mut game, Some(id)).unwrap();
     assert!(repo.get_all_games().unwrap()[&id].metadata.is_empty());
+}
+
+// ---- Achievements ----
+
+#[test]
+fn personal_achievements_round_trip_and_cascade() {
+    use crate::achievements::Achievement;
+    use jiff::civil::date;
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("Mario Kart".to_string()), None).unwrap();
+    let mut goal = Achievement::personal(id, "  Under 1:50 on Rainbow Road ".to_string());
+    goal.category = "Time trial".to_string();
+    repo.save_achievement(&mut goal).unwrap();
+    assert!(goal.id.is_some());
+
+    goal.unlocked_on = Some(date(2026, 12, 16));
+    repo.save_achievement(&mut goal).unwrap();
+    let loaded = &repo.get_all_achievements().unwrap()[&id];
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].title, "Under 1:50 on Rainbow Road", "trimmed when saved");
+    assert_eq!(loaded[0].unlocked_on, Some(date(2026, 12, 16)));
+
+    // A blank title is rejected by the database.
+    assert!(repo.save_achievement(&mut Achievement::personal(id, "  ".to_string())).is_err());
+
+    repo.remove_game(id).unwrap();
+    assert!(repo.get_all_achievements().unwrap().is_empty(), "deleted with the game");
+}
+
+#[test]
+fn steam_sync_adds_updates_and_keeps_unlock_dates() {
+    use crate::achievements::{Achievement, AchievementSource, SteamAchievement, steam_rows};
+    let repo = new_repo();
+    let id = repo.save_game(&mut GameListing::from_title("Portal".to_string()), None).unwrap();
+    let mut personal = Achievement::personal(id, "Speedrun".to_string());
+    repo.save_achievement(&mut personal).unwrap();
+
+    let steam = |title: &str, unlocked_at: Option<i64>| SteamAchievement {
+        api_name: "ACH_A".to_string(),
+        title: title.to_string(),
+        description: String::new(),
+        unlocked_at,
+    };
+    let first = [steam("First", None)];
+    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &first))]).unwrap(), (1, 0));
+    // Same again: nothing new.
+    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &first))]).unwrap(), (0, 0));
+
+    let unlocked = [steam("Renamed", Some(1_700_000_000))];
+    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &unlocked))]).unwrap(), (0, 1));
+    let all = &repo.get_all_achievements().unwrap()[&id];
+    assert_eq!(all.len(), 2, "personal goal untouched, Steam row updated in place");
+    let row = all.iter().find(|a| a.source == AchievementSource::Steam).unwrap();
+    assert_eq!(row.title, "Renamed");
+    let day = row.unlocked_on.unwrap();
+
+    // A later check with a different time keeps the stored date.
+    let later = [steam("Renamed", Some(1_800_000_000))];
+    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &later))]).unwrap(), (0, 0));
+    let all = &repo.get_all_achievements().unwrap()[&id];
+    assert_eq!(all.iter().find(|a| a.source == AchievementSource::Steam).unwrap().unlocked_on, Some(day));
+}
+
+#[test]
+fn version_5_database_upgrades_to_achievements() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let repo = GTRepository::init_repo(conn).unwrap();
+        repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        repo.conn.execute_batch("DROP TABLE achievements; PRAGMA user_version = 5;").unwrap();
+    }
+    let repo = GTRepository::open(&path).unwrap();
+    assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
+    assert!(repo.get_all_achievements().unwrap().is_empty());
+    assert!(backup_path(&path, 5).exists());
 }

@@ -8,6 +8,8 @@ use jiff::{
 };
 
 use crate::{
+    achievements::{self, Achievement},
+    achievements_view::{self, AchievementAction, AchievementsPage, PageData},
     activity_view::{self, LogEntry, PageAction, SessionsPage},
     game_listing::{GameId, GameListing, GameMetadata},
     game_view::{self, DetailAction, EditAction, EditInputs, SessionInfo},
@@ -27,6 +29,8 @@ use crate::{
 const TIMER_SETTING: &str = "session_timer_enabled";
 /// Settings key for the last [`LogTiming`] used.
 const LOG_TIMING_SETTING: &str = "log_timing";
+/// Settings key for the achievement page's "Working on" games: comma-separated ids.
+const ACHIEVEMENT_FOCUS_SETTING: &str = "achievement_focus";
 
 pub struct GameTrackerApp {
     repo: GTRepository,
@@ -51,6 +55,11 @@ pub struct GameTrackerApp {
     settings_open: bool,
     page: Page,
     sessions_page: SessionsPage,
+    /// Achievements and personal goals per game.
+    achievements: HashMap<GameId, Vec<Achievement>>,
+    /// The achievement page's "Working on" games, in the order they were added.
+    achievement_focus: Vec<GameId>,
+    achievements_page: AchievementsPage,
     /// Every platform the user has created (#47).
     platforms: Platforms,
     /// Text being typed in the edit form's tag and platform boxes.
@@ -81,6 +90,8 @@ enum Page {
     Library,
     /// Activity heatmap and every game's sessions (#52).
     Sessions,
+    /// Steam achievements and personal goals.
+    Achievements,
 }
 
 #[derive(Clone, Copy)]
@@ -132,6 +143,19 @@ impl GameTrackerApp {
             .ok()
             .flatten()
             .map_or_else(LogTiming::default, |v| LogTiming::parse(&v));
+        let achievements = repo.get_all_achievements().unwrap_or_else(|e| {
+            errors.push(format!("Could not load achievements: {e}"));
+            HashMap::new()
+        });
+        let achievement_focus: Vec<GameId> = repo
+            .get_setting(ACHIEVEMENT_FOCUS_SETTING)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|id| id.trim().parse().ok())
+            .filter(|id| games.contains_key(id))
+            .collect();
         let status =(!errors.is_empty()).then(|| Status { message: errors.join(" "), is_error: true });
         let stats = sessions.iter().map(|(id, list)| (*id, sessions::summarize(list))).collect();
         let mut app = Self {
@@ -149,6 +173,9 @@ impl GameTrackerApp {
             settings_open: false,
             page: Page::Library,
             sessions_page: SessionsPage::default(),
+            achievements,
+            achievement_focus,
+            achievements_page: AchievementsPage::default(),
             platforms,
             edit_inputs: EditInputs::default(),
             tags: Vec::new(),
@@ -630,6 +657,11 @@ impl GameTrackerApp {
                 // The database removed these along with the game.
                 self.sessions.remove(&id);
                 self.stats.remove(&id);
+                self.achievements.remove(&id);
+                if self.achievement_focus.contains(&id) {
+                    self.achievement_focus.retain(|g| *g != id);
+                    self.save_achievement_focus();
+                }
                 self.timers.remove(&id);
                 self.info(format!("Deleted \"{title}\"."));
                 self.selected_game = None;
@@ -709,6 +741,8 @@ impl GameTrackerApp {
                 ui.selectable_value(&mut self.page, Page::Library, "📚 Library");
                 ui.selectable_value(&mut self.page, Page::Sessions, "📅 Sessions")
                     .on_hover_text("Your play activity and every session, across all games");
+                ui.selectable_value(&mut self.page, Page::Achievements, "🏆 Achievements")
+                    .on_hover_text("Steam achievements and your own goals");
                 ui.separator();
                 if ui
                     .button(egui::RichText::new("📝 Log session").strong())
@@ -1089,6 +1123,128 @@ impl GameTrackerApp {
         }
     }
 
+    /// The Achievements page: Steam achievements and personal goals.
+    fn achievements_panel(&mut self, ui: &mut egui::Ui) {
+        let mut action = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            let data = PageData {
+                games: &self.games,
+                achievements: &self.achievements,
+                focus: &self.achievement_focus,
+                today: Self::today(),
+                steam_available: crate::import::find_steam().is_some(),
+            };
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                action = achievements_view::achievements_page(ui, &mut self.achievements_page, &data);
+            });
+        });
+        let Some(action) = action else { return };
+        match action {
+            AchievementAction::CheckSteam => self.check_steam_achievements(),
+            AchievementAction::SetUnlocked(id, done) => {
+                let Some(mut a) = self.achievements.values().flatten().find(|a| a.id == Some(id)).cloned() else {
+                    return;
+                };
+                a.unlocked_on = done.then(Self::today);
+                let title = a.title.clone();
+                self.save_achievement(a, if done { format!("Done: \"{title}\". Nice!") } else { format!("Reopened \"{title}\".") });
+            }
+            AchievementAction::AddGoal(a) => {
+                let message = format!("Added the goal \"{}\".", a.title);
+                self.save_achievement(a, message);
+            }
+            AchievementAction::Delete(id) => match self.repo.remove_achievement(id) {
+                Ok(()) => {
+                    for list in self.achievements.values_mut() {
+                        list.retain(|a| a.id != Some(id));
+                    }
+                    self.achievements.retain(|_, list| !list.is_empty());
+                    self.info("Goal deleted.");
+                }
+                Err(e) => self.error(format!("Could not delete the goal: {e}")),
+            },
+            AchievementAction::Focus(id) => {
+                if !self.achievement_focus.contains(&id) && self.achievement_focus.len() < achievements_view::MAX_FOCUS {
+                    self.achievement_focus.push(id);
+                    self.achievements_page.selected_game = Some(id);
+                    self.save_achievement_focus();
+                }
+            }
+            AchievementAction::Unfocus(id) => {
+                self.achievement_focus.retain(|g| *g != id);
+                self.save_achievement_focus();
+            }
+            AchievementAction::OpenGame(id) => {
+                self.page = Page::Library;
+                self.request(PendingAction::Select(Some(id)));
+            }
+        }
+    }
+
+    /// Saves a new or changed achievement and updates the in-memory copy.
+    fn save_achievement(&mut self, mut a: Achievement, message: String) {
+        match self.repo.save_achievement(&mut a) {
+            Ok(_) => {
+                let list = self.achievements.entry(a.game_id).or_default();
+                match list.iter_mut().find(|old| old.id == a.id) {
+                    Some(old) => *old = a,
+                    None => list.push(a),
+                }
+                self.info(message);
+            }
+            Err(e) => self.error(format!("Could not save: {e}")),
+        }
+    }
+
+    fn save_achievement_focus(&mut self) {
+        let value = self.achievement_focus.iter().map(GameId::to_string).collect::<Vec<_>>().join(",");
+        if let Err(e) = self.repo.set_setting(ACHIEVEMENT_FOCUS_SETTING, &value) {
+            self.error(format!("Could not save settings: {e}"));
+        }
+    }
+
+    /// Reads every Steam game's achievements from Steam's local cache and saves
+    /// what changed, in one transaction. Local and read-only (see `achievements`).
+    fn check_steam_achievements(&mut self) {
+        let Some(steam) = crate::import::find_steam() else {
+            self.error("No Steam install found on this PC.");
+            return;
+        };
+        let steam_games: Vec<(GameId, u32)> =
+            self.games.iter().filter_map(|(id, g)| Some((*id, g.steam_app_id()?))).collect();
+        if steam_games.is_empty() {
+            self.error("None of your games has a Steam app id. Import them from Steam first (📥 Import).");
+            return;
+        }
+        let mut found = Vec::new();
+        let mut problems = Vec::new();
+        for (game_id, app_id) in &steam_games {
+            match achievements::read_steam_achievements(&steam, *app_id) {
+                Ok(Some(list)) if !list.is_empty() => found.push((*game_id, achievements::steam_rows(*game_id, &list))),
+                Ok(_) => {}
+                Err(e) => problems.push(e),
+            }
+        }
+        match self.repo.sync_steam_achievements(&found) {
+            Ok((added, unlocked)) => {
+                match self.repo.get_all_achievements() {
+                    Ok(all) => self.achievements = all,
+                    Err(e) => self.error(format!("Could not reload achievements: {e}")),
+                }
+                let mut message = format!(
+                    "Checked {} Steam games: {} have achievements. {added} new achievement(s), {unlocked} newly unlocked.",
+                    steam_games.len(),
+                    found.len()
+                );
+                if !problems.is_empty() {
+                    message += &format!(" {} file(s) couldn't be read.", problems.len());
+                }
+                self.info(message);
+            }
+            Err(e) => self.error(format!("Could not save Steam achievements: {e}")),
+        }
+    }
+
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(id) = self.selected_game else {
@@ -1326,6 +1482,7 @@ impl eframe::App for GameTrackerApp {
                 self.details_panel(ui);
             }
             Page::Sessions => self.sessions_panel(ui),
+            Page::Achievements => self.achievements_panel(ui),
         }
         self.add_window(&ctx);
         self.import_window(&ctx);

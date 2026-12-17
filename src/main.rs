@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+mod achievements;
+mod achievements_view;
 mod activity;
 mod activity_view;
 mod game_listing;

@@ -78,3 +78,18 @@ including when you're waiting on something. A completed game can still be played
   Titles are cleaned up: `Super_Mario (USA) v1.2` becomes `Super Mario`.
 - In the review step you can untick games, fix titles and change platforms. Games that look like ones you already
   have (same Steam app id, launch command or title) start unticked.
+
+## Achievements
+
+The **🏆 Achievements** page (top bar) holds two kinds of achievements:
+
+- **Steam achievements.** **🔄 Check Steam** reads them for every game that has a Steam app id (games imported from
+  Steam have one) from Steam's own files on this PC. They're as up to date as Steam's last sync, and nothing is sent
+  anywhere. Re-checking adds new unlocks and keeps the dates already stored.
+- **Personal goals** for games without clear end points, e.g. "Under 1:50 on Rainbow Road". Pick a game at the
+  bottom of the page, add a goal (with an optional category such as *Time trial* or *Collection*), and tick it off
+  when you've done it.
+
+**Working on** keeps up to five games in view with their progress and next open goals. The charts show where your
+unlocks come from (a radar chart by game or by category, this year or all time) and how many you unlocked each
+month, with your best weekly streak in the tiles above.
