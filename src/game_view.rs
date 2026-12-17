@@ -222,6 +222,13 @@ pub fn show_details(
             ui.end_row();
         }
 
+        if let Some(app_id) = game.steam_app_id() {
+            ui.label("Steam");
+            ui.hyperlink_to(format!("App {app_id}"), crate::import::steam_store_url(app_id))
+                .on_hover_text("Steam app id, set by the Steam import. Opens the store page.");
+            ui.end_row();
+        }
+
         let tags: Vec<&str> = game.tags().collect();
         if !tags.is_empty() {
             ui.label("Tags");

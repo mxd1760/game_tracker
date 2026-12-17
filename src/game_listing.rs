@@ -21,6 +21,9 @@ pub enum GameMetadata {
     WebsiteLink(Option<MetaId>, WebLink),
     /// Play status (#41). At most one per game.
     Status(Option<MetaId>, StatusEntry),
+    /// Steam app id (#34), set by the Steam import. Other fields (launch
+    /// command, store link, achievements) can be derived from it.
+    SteamAppId(Option<MetaId>, u32),
     /// A row this version can't interpret (unknown type, or a value that fails to
     /// parse). Kept as-is so that saving the game never destroys data.
     Unknown(Option<MetaId>, String, String),
@@ -38,6 +41,7 @@ pub const PERSONAL_RATING: &str = "PERSONAL_RATING";
 pub const LAUNCH_COMMAND: &str = "LAUNCH_COMMAND";
 pub const TAG: &str = "TAG";
 pub const STATUS: &str = "STATUS";
+pub const STEAM_APP_ID: &str = "STEAM_APP_ID";
 
 impl GameMetadata {
     /// Builds metadata from a database row. Never panics: anything unreadable
@@ -51,6 +55,7 @@ impl GameMetadata {
             LAUNCH_COMMAND => Some(GameMetadata::LaunchCommand(id, v.to_owned())),
             TAG => Some(GameMetadata::Tag(id, v.to_owned())),
             STATUS => StatusEntry::decode(v).map(|s| GameMetadata::Status(id, s)),
+            STEAM_APP_ID => v.parse().ok().map(|a| GameMetadata::SteamAppId(id, a)),
             _ => None,
         };
         decoded.unwrap_or_else(|| GameMetadata::Unknown(id, t.to_owned(), v.to_owned()))
@@ -65,6 +70,7 @@ impl GameMetadata {
             GameMetadata::TimePlayed(_, v) => (TIME_PLAYED, v.to_string()),
             GameMetadata::WebsiteLink(_, v) => (WEBSITE, serde_json::to_string(v)?),
             GameMetadata::Status(_, v) => (STATUS, v.encode()?),
+            GameMetadata::SteamAppId(_, v) => (STEAM_APP_ID, v.to_string()),
             GameMetadata::Unknown(_, t, v) => (t.as_str(), v.clone()),
         })
     }
@@ -77,6 +83,7 @@ impl GameMetadata {
             | GameMetadata::TimePlayed(id, _)
             | GameMetadata::WebsiteLink(id, _)
             | GameMetadata::Status(id, _)
+            | GameMetadata::SteamAppId(id, _)
             | GameMetadata::Unknown(id, _, _) => *id,
         }
     }
@@ -89,6 +96,7 @@ impl GameMetadata {
             | GameMetadata::TimePlayed(id, _)
             | GameMetadata::WebsiteLink(id, _)
             | GameMetadata::Status(id, _)
+            | GameMetadata::SteamAppId(id, _)
             | GameMetadata::Unknown(id, _, _) => id,
         }
     }
@@ -163,6 +171,14 @@ impl GameListing {
         }
     }
 
+    /// The Steam app id, if the game came from Steam (or the user entered one).
+    pub fn steam_app_id(&self) -> Option<u32> {
+        self.metadata.iter().find_map(|m| match m {
+            GameMetadata::SteamAppId(_, a) => Some(*a),
+            _ => None,
+        })
+    }
+
     pub fn tags(&self) -> impl Iterator<Item = &str> {
         self.metadata.iter().filter_map(|m| match m {
             GameMetadata::Tag(_, t) => Some(t.as_str()),
@@ -221,7 +237,7 @@ impl GameListing {
                 true
             }
             GameMetadata::Status(..) => !std::mem::replace(&mut seen_status, true),
-            GameMetadata::TimePlayed(..) | GameMetadata::Unknown(..) => true,
+            GameMetadata::TimePlayed(..) | GameMetadata::SteamAppId(..) | GameMetadata::Unknown(..) => true,
         });
     }
 }
@@ -278,6 +294,7 @@ mod tests {
                 Some(7),
                 StatusEntry { status: PlayStatus::Paused, since: Some(jiff::civil::date(2026, 12, 12)) },
             ),
+            GameMetadata::SteamAppId(Some(8), 620),
         ];
         for item in items {
             let (t, v) = item.encode().unwrap();

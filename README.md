@@ -64,3 +64,17 @@ including when you're waiting on something. A completed game can still be played
   ("since Dec 1, 2026"), and you can change that date in Edit, e.g. to when you really finished the game.
 - The list shows the status as an icon next to the title.
 - Search with `status:paused`. `status:unplayed` and `status:started` include games whose status is guessed.
+
+## Importing games
+
+**📥 Import** (top bar) adds many games at once. Nothing is saved until you've reviewed the list.
+
+- **Steam** reads Steam's own files on this PC and finds every *installed* Steam game, across all your Steam
+  library folders. Each game gets the **Steam** platform, its Steam app id, a `steam://rungameid/…` launch command
+  and a store link. You can also copy Steam's playtime into each game's earlier playtime. Games you own but haven't
+  installed aren't found yet (that would need the Steam Web API). Nothing is sent anywhere.
+- **Folder on this PC**: either *each subfolder is a game* (the main `.exe` is guessed and becomes the launch
+  command), or *each file is a game*, for ROMs and disc images (`.iso`, `.rvz`, `.nsp`, …) that open in an emulator.
+  Titles are cleaned up: `Super_Mario (USA) v1.2` becomes `Super Mario`.
+- In the review step you can untick games, fix titles and change platforms. Games that look like ones you already
+  have (same Steam app id, launch command or title) start unticked.

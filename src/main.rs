@@ -8,6 +8,8 @@ mod game_listing;
 mod game_tracker_app;
 mod game_view;
 mod gt_repository;
+mod import;
+mod import_view;
 mod launch;
 mod library;
 mod play_status;

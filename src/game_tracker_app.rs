@@ -12,6 +12,7 @@ use crate::{
     game_listing::{GameId, GameListing, GameMetadata},
     game_view::{self, DetailAction, EditAction, EditInputs, SessionInfo},
     gt_repository::GTRepository,
+    import_view::{self, ImportWizard},
     launch,
     library::{self, SortOrder, TermKind},
     play_status::{self, PlayStatus},
@@ -69,6 +70,8 @@ pub struct GameTrackerApp {
     pending: Option<PendingAction>,
     confirm_delete: bool,
     add_form: AddForm,
+    /// The "Import games" wizard (#13, #17, #45).
+    import_wizard: ImportWizard,
     status: Option<Status>,
 }
 
@@ -158,6 +161,7 @@ impl GameTrackerApp {
             pending: None,
             confirm_delete: false,
             add_form: AddForm::default(),
+            import_wizard: ImportWizard::default(),
             status,
         };
         app.refresh_list();
@@ -677,6 +681,28 @@ impl GameTrackerApp {
         }
     }
 
+    /// Shows the import wizard and saves what it returns, all in one transaction.
+    fn import_window(&mut self, ctx: &egui::Context) {
+        let Some(mut new_games) = import_view::import_window(ctx, &mut self.import_wizard, &self.games) else {
+            return;
+        };
+        match self.repo.add_games(&mut new_games) {
+            Ok(ids) => {
+                let count = ids.len();
+                self.games.extend(ids.into_iter().zip(new_games));
+                self.reload_platforms();
+                self.refresh_list();
+                self.import_wizard.done();
+                self.info(match count {
+                    1 => "Imported 1 game.".to_owned(),
+                    n => format!("Imported {n} games."),
+                });
+            }
+            // The wizard stays open on its review step so nothing typed is lost.
+            Err(e) => self.error(format!("Could not import: {e}")),
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("menu bar").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -693,6 +719,13 @@ impl GameTrackerApp {
                 }
                 if ui.button("Add Games").clicked() {
                     self.add_form.open = true;
+                }
+                if ui
+                    .button("📥 Import")
+                    .on_hover_text("Add many games at once from Steam or a folder on this PC")
+                    .clicked()
+                {
+                    self.import_wizard.open = true;
                 }
                 ui.weak(format!("{} games", self.games.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1295,6 +1328,7 @@ impl eframe::App for GameTrackerApp {
             Page::Sessions => self.sessions_panel(ui),
         }
         self.add_window(&ctx);
+        self.import_window(&ctx);
         self.delete_window(&ctx);
         self.unsaved_window(&ctx);
         self.settings_window(&ctx);
