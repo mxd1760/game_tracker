@@ -27,6 +27,8 @@ use crate::{
 const TIMER_SETTING: &str = "session_timer_enabled";
 /// Settings key for the last [`LogTiming`] used.
 const LOG_TIMING_SETTING: &str = "log_timing";
+/// Settings key for starting a game's timer when it's launched with Play.
+const LAUNCH_TIMER_SETTING: &str = "timer_on_launch";
 
 pub struct GameTrackerApp {
     repo: GTRepository,
@@ -45,6 +47,8 @@ pub struct GameTrackerApp {
     /// How the last new session was logged; the next one starts the same way.
     log_timing: LogTiming,
     timer_enabled: bool,
+    /// Play starts the game's timer, so the session is logged when it's stopped.
+    timer_on_launch: bool,
     log_form: Option<LogForm>,
     /// A session awaiting a second click to delete.
     confirm_delete_session: Option<SessionId>,
@@ -127,6 +131,7 @@ impl GameTrackerApp {
             }
         };
         // A settings error was already reported above.
+        let timer_on_launch = repo.get_setting(LAUNCH_TIMER_SETTING).ok().flatten().as_deref() == Some("true");
         let log_timing = repo
             .get_setting(LOG_TIMING_SETTING)
             .ok()
@@ -144,6 +149,7 @@ impl GameTrackerApp {
             alarm_notice: None,
             log_timing,
             timer_enabled,
+            timer_on_launch,
             log_form: None,
             confirm_delete_session: None,
             settings_open: false,
@@ -537,6 +543,13 @@ impl GameTrackerApp {
         }
     }
 
+    fn set_timer_on_launch(&mut self, enabled: bool) {
+        match self.repo.set_setting(LAUNCH_TIMER_SETTING, if enabled { "true" } else { "false" }) {
+            Ok(()) => self.timer_on_launch = enabled,
+            Err(e) => self.error(format!("Could not save settings: {e}")),
+        }
+    }
+
     fn set_timer_enabled(&mut self, enabled: bool) {
         match self.repo.set_setting(TIMER_SETTING, if enabled { "true" } else { "false" }) {
             Ok(()) => self.timer_enabled = enabled,
@@ -644,6 +657,19 @@ impl GameTrackerApp {
         let Some(game) = self.games.get(&id) else { return };
         let title = game.title.clone();
         match game.launch_command().map(launch::launch) {
+            Some(Ok(())) if self.timer_on_launch && !self.timers.contains_key(&id) => {
+                let timer = Timer::new(Timestamp::now(), None);
+                match self.repo.start_timer(id, &timer) {
+                    Ok(()) => {
+                        self.timers.insert(id, timer);
+                        self.alarms_shown.remove(&id);
+                        self.info(format!(
+                            "Launched \"{title}\" and started its timer. Stop the timer when you're done to log the session."
+                        ));
+                    }
+                    Err(e) => self.error(format!("Launched \"{title}\", but could not start the timer: {e}")),
+                }
+            }
             Some(Ok(())) => {
                 self.info(format!("Launched \"{title}\". Have fun, and log the session when you're done!"))
             }
@@ -750,6 +776,7 @@ impl GameTrackerApp {
         }
         let mut open = true;
         let mut timer_enabled = self.timer_enabled;
+        let mut timer_on_launch = self.timer_on_launch;
         egui::Window::new("Settings")
             .collapsible(false)
             .resizable(false)
@@ -761,10 +788,20 @@ impl GameTrackerApp {
                      form with the time filled in. It only runs when you start it, and it \
                      doesn't watch your other programs.",
                 );
+                ui.add_space(8.0);
+                ui.checkbox(&mut timer_on_launch, "Start the timer when I press Play");
+                ui.weak(
+                    "Launching a game from here starts its timer. Stop it when you're done \
+                     and the log form opens with the time filled in. The app can't tell when \
+                     the game closes (it doesn't watch other programs), so you stop it yourself.",
+                );
             });
         self.settings_open = open;
         if timer_enabled != self.timer_enabled {
             self.set_timer_enabled(timer_enabled);
+        }
+        if timer_on_launch != self.timer_on_launch {
+            self.set_timer_on_launch(timer_on_launch);
         }
     }
 

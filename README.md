@@ -31,6 +31,13 @@
 
 # Using Game Tracker
 
+## Session timer
+
+Turn it on in **⚙ Settings → Session timer** to get a **⏱ Start timer** button on each game. Stopping the timer
+opens the log form with the time filled in. With **Start the timer when I press Play**, launching a game from the
+app starts its timer for you. Game Tracker never watches other programs, so it can't tell when the game closes:
+you stop the timer yourself.
+
 ## Platforms
 
 A platform is where a game lives: a store, a console, or just "it's on this PC". Game Tracker doesn't come with a
