@@ -3,8 +3,8 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use crate::game_listing::{GameId, GameListing};
-use crate::play_status::{PlayStatus, shown_status};
+use crate::game_listing::{GameId, GameListing, MAX_RATING};
+use crate::play_status::{PlayStatus, ShownStatus, shown_status};
 use crate::sessions::{SessionStats, total_playtime};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -35,6 +35,120 @@ impl SortOrder {
             SortOrder::RecentlyAdded => "Recently added",
         }
     }
+
+    /// The name saved in settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            SortOrder::Title => "title",
+            SortOrder::Rating => "rating",
+            SortOrder::Playtime => "playtime",
+            SortOrder::RecentlyPlayed => "recently_played",
+            SortOrder::RecentlyAdded => "recently_added",
+        }
+    }
+
+    /// Reads a saved [`SortOrder::key`]; unknown names give the default.
+    pub fn parse(key: &str) -> Self {
+        Self::ALL.into_iter().find(|s| s.key() == key).unwrap_or_default()
+    }
+}
+
+/// How the library list is split into collapsible groups.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GroupBy {
+    /// One flat list.
+    #[default]
+    None,
+    /// By the play status shown (a guessed one too).
+    Status,
+    /// By personal rating, highest first.
+    Rating,
+}
+
+impl GroupBy {
+    pub const ALL: [GroupBy; 3] = [GroupBy::None, GroupBy::Status, GroupBy::Rating];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupBy::None => "Nothing",
+            GroupBy::Status => "Status",
+            GroupBy::Rating => "Rating",
+        }
+    }
+
+    /// The name saved in settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            GroupBy::None => "none",
+            GroupBy::Status => "status",
+            GroupBy::Rating => "rating",
+        }
+    }
+
+    /// Reads a saved [`GroupBy::key`]; unknown names give the default.
+    pub fn parse(key: &str) -> Self {
+        Self::ALL.into_iter().find(|g| g.key() == key).unwrap_or_default()
+    }
+}
+
+/// One group of games in the library list.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ListGroup {
+    /// Stable name, used to remember which groups are collapsed, e.g.
+    /// `status:completed` or `rating:8`. Unique across all [`GroupBy`] modes.
+    pub key: String,
+    pub label: String,
+    pub ids: Vec<GameId>,
+}
+
+/// Splits `ids` into groups, keeping their order within each group. Only
+/// groups with games are returned. With [`GroupBy::None`], there's one group.
+pub fn group_games(
+    ids: &[GameId],
+    games: &HashMap<GameId, GameListing>,
+    stats: &HashMap<GameId, SessionStats>,
+    group_by: GroupBy,
+) -> Vec<ListGroup> {
+    // (rank, key, label) for each game; groups are ordered by rank.
+    let group_of = |id: &GameId| -> (u8, String, String) {
+        let game = &games[id];
+        match group_by {
+            GroupBy::None => (0, "all".into(), "All games".into()),
+            GroupBy::Status => {
+                let shown = shown_status(game, &stats.get(id).copied().unwrap_or_default());
+                let (rank, status) = match shown {
+                    ShownStatus::Set(entry) => match entry.status {
+                        PlayStatus::Playing => (0, Some(PlayStatus::Playing)),
+                        PlayStatus::Paused => (1, Some(PlayStatus::Paused)),
+                        PlayStatus::Unplayed => (3, Some(PlayStatus::Unplayed)),
+                        PlayStatus::Completed => (4, Some(PlayStatus::Completed)),
+                        PlayStatus::Abandoned => (5, Some(PlayStatus::Abandoned)),
+                    },
+                    ShownStatus::GuessedStarted => (2, None),
+                    // Set or guessed, unplayed is unplayed.
+                    ShownStatus::GuessedUnplayed => (3, Some(PlayStatus::Unplayed)),
+                };
+                match status {
+                    Some(s) => (rank, format!("status:{}", s.key()), s.icon_label()),
+                    None => (rank, "status:started".into(), "Started (no status set)".into()),
+                }
+            }
+            GroupBy::Rating => match game.rating() {
+                Some(r) => (MAX_RATING.saturating_sub(r), format!("rating:{r}"), format!("★ {r} / {MAX_RATING}")),
+                None => (u8::MAX, "rating:none".into(), "Not rated".into()),
+            },
+        }
+    };
+    let mut groups: Vec<(u8, ListGroup)> = Vec::new();
+    for id in ids {
+        let (rank, key, label) = group_of(id);
+        match groups.iter_mut().find(|(_, g)| g.key == key) {
+            Some((_, group)) => group.ids.push(*id),
+            None => groups.push((rank, ListGroup { key, label, ids: vec![*id] })),
+        }
+    }
+    groups.sort_by_key(|(rank, _)| *rank);
+    groups.into_iter().map(|(_, g)| g).collect()
 }
 
 /// Returns the ids of the games matching `filter_expression`, sorted by `sort`.
@@ -343,6 +457,51 @@ mod tests {
             (3, game("portal", &["puzzle"], None, Some(200))),
             (4, game("Celeste", &["platformer"], Some(9), Some(900))),
         ])
+    }
+
+    #[test]
+    fn groups_keep_the_sort_order_inside_each_group() {
+        use crate::sessions::SessionStats;
+        use jiff::civil::date;
+        let mut lib = library();
+        let today = date(2026, 12, 12);
+        lib.get_mut(&1).unwrap().set_status(Some(PlayStatus::Completed), today); // Portal 2
+        lib.get_mut(&4).unwrap().set_status(Some(PlayStatus::Playing), today); // Celeste
+        lib.insert(5, game("Tunic", &[], None, None));
+        // Hades: no status, a logged session. portal: no status, earlier playtime. Tunic: nothing.
+        let stats = HashMap::from([(2, SessionStats { count: 1, minutes: 30, last_played: Some(today) })]);
+        let sorted = filter_and_sort(&lib, &stats, "", SortOrder::Title); // Celeste, Hades, portal, Portal 2, Tunic
+        let summary = |by| {
+            group_games(&sorted, &lib, &stats, by)
+                .into_iter()
+                .map(|g| (g.key, g.ids))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(summary(GroupBy::None), vec![("all".into(), sorted.clone())]);
+        assert_eq!(
+            summary(GroupBy::Status),
+            vec![
+                ("status:playing".into(), vec![4]),
+                ("status:started".into(), vec![2, 3]),
+                ("status:unplayed".into(), vec![5]),
+                ("status:completed".into(), vec![1]),
+            ]
+        );
+        assert_eq!(
+            summary(GroupBy::Rating),
+            vec![("rating:10".into(), vec![2]), ("rating:9".into(), vec![4, 1]), ("rating:none".into(), vec![3, 5])]
+        );
+    }
+
+    #[test]
+    fn saved_view_names_round_trip() {
+        for order in SortOrder::ALL {
+            assert_eq!(SortOrder::parse(order.key()), order);
+        }
+        for by in GroupBy::ALL {
+            assert_eq!(GroupBy::parse(by.key()), by);
+        }
+        assert_eq!(GroupBy::parse("platform"), GroupBy::None, "unknown names fall back");
     }
 
     #[test]

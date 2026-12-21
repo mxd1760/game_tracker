@@ -24,6 +24,8 @@ pub enum GameMetadata {
     /// Steam app id (#34), set by the Steam import. Other fields (launch
     /// command, store link, achievements) can be derived from it.
     SteamAppId(Option<MetaId>, u32),
+    /// Hidden from the library list unless "Show hidden" is on. At most one per game.
+    Hidden(Option<MetaId>),
     /// A row this version can't interpret (unknown type, or a value that fails to
     /// parse). Kept as-is so that saving the game never destroys data.
     Unknown(Option<MetaId>, String, String),
@@ -42,6 +44,7 @@ pub const LAUNCH_COMMAND: &str = "LAUNCH_COMMAND";
 pub const TAG: &str = "TAG";
 pub const STATUS: &str = "STATUS";
 pub const STEAM_APP_ID: &str = "STEAM_APP_ID";
+pub const HIDDEN: &str = "HIDDEN";
 
 impl GameMetadata {
     /// Builds metadata from a database row. Never panics: anything unreadable
@@ -56,6 +59,7 @@ impl GameMetadata {
             TAG => Some(GameMetadata::Tag(id, v.to_owned())),
             STATUS => StatusEntry::decode(v).map(|s| GameMetadata::Status(id, s)),
             STEAM_APP_ID => v.parse().ok().map(|a| GameMetadata::SteamAppId(id, a)),
+            HIDDEN if v == "true" => Some(GameMetadata::Hidden(id)),
             _ => None,
         };
         decoded.unwrap_or_else(|| GameMetadata::Unknown(id, t.to_owned(), v.to_owned()))
@@ -71,6 +75,7 @@ impl GameMetadata {
             GameMetadata::WebsiteLink(_, v) => (WEBSITE, serde_json::to_string(v)?),
             GameMetadata::Status(_, v) => (STATUS, v.encode()?),
             GameMetadata::SteamAppId(_, v) => (STEAM_APP_ID, v.to_string()),
+            GameMetadata::Hidden(_) => (HIDDEN, "true".to_owned()),
             GameMetadata::Unknown(_, t, v) => (t.as_str(), v.clone()),
         })
     }
@@ -84,6 +89,7 @@ impl GameMetadata {
             | GameMetadata::WebsiteLink(id, _)
             | GameMetadata::Status(id, _)
             | GameMetadata::SteamAppId(id, _)
+            | GameMetadata::Hidden(id)
             | GameMetadata::Unknown(id, _, _) => *id,
         }
     }
@@ -97,6 +103,7 @@ impl GameMetadata {
             | GameMetadata::WebsiteLink(id, _)
             | GameMetadata::Status(id, _)
             | GameMetadata::SteamAppId(id, _)
+            | GameMetadata::Hidden(id)
             | GameMetadata::Unknown(id, _, _) => id,
         }
     }
@@ -171,6 +178,22 @@ impl GameListing {
         }
     }
 
+    /// True if the game is hidden from the library list.
+    pub fn is_hidden(&self) -> bool {
+        self.metadata.iter().any(|m| matches!(m, GameMetadata::Hidden(_)))
+    }
+
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if hidden == self.is_hidden() {
+            return;
+        }
+        if hidden {
+            self.metadata.push(GameMetadata::Hidden(None));
+        } else {
+            self.metadata.retain(|m| !matches!(m, GameMetadata::Hidden(_)));
+        }
+    }
+
     /// The Steam app id, if the game came from Steam (or the user entered one).
     pub fn steam_app_id(&self) -> Option<u32> {
         self.metadata.iter().find_map(|m| match m {
@@ -195,7 +218,7 @@ impl GameListing {
     /// Cleans up user input before saving: trims text, drops empty tags,
     /// platforms, links and launch commands, removes duplicate tags and platforms
     /// (ignoring case), names unnamed links after their URL, clamps the rating,
-    /// and keeps only the first play status.
+    /// and keeps only the first play status and hidden flag.
     pub fn tidy(&mut self) {
         self.title = self.title.trim().to_owned();
         let mut seen_platforms: Vec<String> = Vec::new();
@@ -210,6 +233,7 @@ impl GameListing {
         });
         let mut seen_tags: Vec<String> = Vec::new();
         let mut seen_status = false;
+        let mut seen_hidden = false;
         self.metadata.retain_mut(|m| match m {
             GameMetadata::Tag(_, t) => {
                 *t = t.trim().to_owned();
@@ -237,6 +261,7 @@ impl GameListing {
                 true
             }
             GameMetadata::Status(..) => !std::mem::replace(&mut seen_status, true),
+            GameMetadata::Hidden(_) => !std::mem::replace(&mut seen_hidden, true),
             GameMetadata::TimePlayed(..) | GameMetadata::SteamAppId(..) | GameMetadata::Unknown(..) => true,
         });
     }
@@ -282,6 +307,22 @@ mod tests {
     }
 
     #[test]
+    fn hidden_flag_is_set_once_and_cleared() {
+        let mut game = GameListing::from_title("G".into());
+        game.set_hidden(true);
+        game.set_hidden(true);
+        assert!(game.is_hidden());
+        assert_eq!(game.metadata.len(), 1, "setting it twice adds one row");
+        game.metadata.push(GameMetadata::Hidden(None));
+        game.tidy();
+        assert_eq!(game.metadata.len(), 1, "tidy keeps one");
+        game.set_hidden(false);
+        assert!(!game.is_hidden());
+        assert!(game.metadata.is_empty());
+        assert!(matches!(GameMetadata::decode(HIDDEN, "false", 1), GameMetadata::Unknown(..)));
+    }
+
+    #[test]
     fn encode_decode_round_trip() {
         let items = [
             GameMetadata::Tag(Some(1), "rpg".into()),
@@ -295,6 +336,7 @@ mod tests {
                 StatusEntry { status: PlayStatus::Paused, since: Some(jiff::civil::date(2026, 12, 12)) },
             ),
             GameMetadata::SteamAppId(Some(8), 620),
+            GameMetadata::Hidden(Some(9)),
         ];
         for item in items {
             let (t, v) = item.encode().unwrap();

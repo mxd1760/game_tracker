@@ -28,6 +28,8 @@ pub enum DetailAction {
     LogSession,
     /// Set the play status right away (`None` clears it).
     SetStatus(Option<PlayStatus>),
+    /// Hide the game from the library list, or show it again.
+    SetHidden(bool),
     /// Start the timer, with a reminder after this many minutes.
     StartTimer(Option<u32>),
     /// Stop the timer and open the log dialog with the measured time.
@@ -151,6 +153,17 @@ pub fn show_details(
                         ui.close();
                     }
                 }
+                if !game.is_hidden() {
+                    ui.separator();
+                    if ui
+                        .button("🚫 Hide from library")
+                        .on_hover_text("Leave it out of the list unless \"Show hidden\" is ticked. Nothing is deleted.")
+                        .clicked()
+                    {
+                        action = Some(DetailAction::SetHidden(true));
+                        ui.close();
+                    }
+                }
             });
             menu.response.on_hover_text(if shown.is_guess() {
                 "No status set: this is a guess from the playtime. Click to set one."
@@ -165,6 +178,17 @@ pub fn show_details(
             }
         });
         ui.end_row();
+
+        if game.is_hidden() {
+            ui.label("Library");
+            ui.horizontal(|ui| {
+                ui.weak("Hidden from the list");
+                if ui.small_button("👁 Show").on_hover_text("List this game normally again").clicked() {
+                    action = Some(DetailAction::SetHidden(false));
+                }
+            });
+            ui.end_row();
+        }
 
         ui.label("Platforms");
         if game.platforms.is_empty() {
