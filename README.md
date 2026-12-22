@@ -31,6 +31,13 @@
 
 # Using Game Tracker
 
+## Session timer
+
+Turn it on in **⚙ Settings → Session timer** to get a **⏱ Start timer** button on each game. Stopping the timer
+opens the log form with the time filled in. With **Start the timer when I press Play**, launching a game from the
+app starts its timer for you. Game Tracker never watches other programs, so it can't tell when the game closes:
+you stop the timer yourself.
+
 ## Platforms
 
 A platform is where a game lives: a store, a console, or just "it's on this PC". Game Tracker doesn't come with a
@@ -64,6 +71,17 @@ including when you're waiting on something. A completed game can still be played
   ("since Dec 1, 2026"), and you can change that date in Edit, e.g. to when you really finished the game.
 - The list shows the status as an icon next to the title.
 - Search with `status:paused`. `status:unplayed` and `status:started` include games whose status is guessed.
+- Right-click a game in the list to change its status without opening it.
+
+## Grouping and hiding games
+
+- **Group:** under the search box, pick *Status* or *Rating* to split the list into groups (Playing, Paused,
+  Started, Unplayed, Completed, Abandoned; or ★ 10 down to *Not rated*). Click a group's header to fold it
+  away. Games keep the chosen sort order inside each group, and the search still applies.
+- **Hide:** right-click a game and choose **🚫 Hide from library** (also in the game's status menu), e.g. for
+  tools, soundtracks or demos that came in with an import. Nothing is deleted: tick **Show hidden** under the
+  search box to list hidden games again (greyed out), and right-click one to show it normally.
+- The sort, grouping, folded groups and "Show hidden" are remembered between runs.
 
 ## Importing games
 

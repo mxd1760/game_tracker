@@ -16,7 +16,7 @@ use crate::{
     gt_repository::GTRepository,
     import_view::{self, ImportWizard},
     launch,
-    library::{self, SortOrder, TermKind},
+    library::{self, GroupBy, ListGroup, SortOrder, TermKind},
     play_status::{self, PlayStatus},
     platform_view::{self, PlatformAction, PlatformManager},
     platforms::Platforms,
@@ -29,8 +29,18 @@ use crate::{
 const TIMER_SETTING: &str = "session_timer_enabled";
 /// Settings key for the last [`LogTiming`] used.
 const LOG_TIMING_SETTING: &str = "log_timing";
+
 /// Settings key for the achievement page's "Working on" games: comma-separated ids.
 const ACHIEVEMENT_FOCUS_SETTING: &str = "achievement_focus";
+
+/// Settings key for starting a game's timer when it's launched with Play.
+const LAUNCH_TIMER_SETTING: &str = "timer_on_launch";
+/// Settings keys for how the library list is shown.
+const SORT_SETTING: &str = "library_sort";
+const GROUP_SETTING: &str = "library_group_by";
+const SHOW_HIDDEN_SETTING: &str = "library_show_hidden";
+/// Keys of the collapsed groups ([`library::ListGroup::key`]), as a JSON array.
+const COLLAPSED_SETTING: &str = "library_collapsed_groups";
 
 pub struct GameTrackerApp {
     repo: GTRepository,
@@ -49,6 +59,8 @@ pub struct GameTrackerApp {
     /// How the last new session was logged; the next one starts the same way.
     log_timing: LogTiming,
     timer_enabled: bool,
+    /// Play starts the game's timer, so the session is logged when it's stopped.
+    timer_on_launch: bool,
     log_form: Option<LogForm>,
     /// A session awaiting a second click to delete.
     confirm_delete_session: Option<SessionId>,
@@ -67,10 +79,17 @@ pub struct GameTrackerApp {
     /// Every tag in the library, most used first. Rebuilt by `refresh_list`.
     tags: Vec<String>,
     platform_manager: PlatformManager,
-    /// Ids shown in the list (filtered and sorted). Rebuilt by `refresh_list`.
-    game_list: Vec<GameId>,
+    /// Games shown in the list: filtered, sorted and grouped. Rebuilt by `refresh_list`.
+    game_groups: Vec<ListGroup>,
+    /// How many games matching the search are hidden (shown or not).
+    hidden_matches: usize,
     filter_expression: String,
     sort: SortOrder,
+    group_by: GroupBy,
+    /// Whether hidden games are listed anyway.
+    show_hidden: bool,
+    /// Keys of the groups the user collapsed, across all [`GroupBy`] modes.
+    collapsed_groups: HashSet<String>,
     selected_game: Option<GameId>,
     /// While editing the selected game: the unsaved copy being edited.
     draft: Option<GameListing>,
@@ -111,6 +130,68 @@ struct Status {
     is_error: bool,
 }
 
+/// Something done to a game from its row in the library list.
+enum RowAction {
+    Click,
+    SetStatus(Option<PlayStatus>),
+    SetHidden(bool),
+}
+
+/// One game in the library list: icons and title, with a right-click menu
+/// for the status and hiding (left out when `menu` is false).
+fn game_row(
+    ui: &mut egui::Ui,
+    game: &GameListing,
+    selected: bool,
+    timer_running: bool,
+    menu: bool,
+) -> Option<RowAction> {
+    let status = game.status().map(|s| s.status);
+    let icon = status.and_then(PlayStatus::icon);
+    let label = [timer_running.then_some("⏱"), icon, Some(game.title.as_str())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let hidden = game.is_hidden();
+    let text = if hidden { egui::RichText::new(label).weak().italics() } else { egui::RichText::new(label) };
+    let mut item = ui.selectable_label(selected, text);
+    let hover = [
+        status.filter(|_| icon.is_some()).map(PlayStatus::label),
+        hidden.then_some("Hidden from the library"),
+    ];
+    let hover: Vec<&str> = hover.into_iter().flatten().collect();
+    if !hover.is_empty() {
+        item = item.on_hover_text(hover.join("\n"));
+    }
+    let mut action = item.clicked().then_some(RowAction::Click);
+    if menu {
+        item.context_menu(|ui| {
+            for s in PlayStatus::ALL {
+                if ui.selectable_label(status == Some(s), s.icon_label()).clicked() {
+                    action = Some(RowAction::SetStatus(Some(s)));
+                    ui.close();
+                }
+            }
+            if status.is_some() && ui.button("Clear status").clicked() {
+                action = Some(RowAction::SetStatus(None));
+                ui.close();
+            }
+            ui.separator();
+            let (label, tip) = if hidden {
+                ("👁 Show in library", "List this game normally again")
+            } else {
+                ("🚫 Hide from library", "Leave it out of the list unless \"Show hidden\" is ticked. Nothing is deleted.")
+            };
+            if ui.button(label).on_hover_text(tip).clicked() {
+                action = Some(RowAction::SetHidden(!hidden));
+                ui.close();
+            }
+        });
+    }
+    action
+}
+
 impl GameTrackerApp {
     pub fn with_repo(repo: GTRepository) -> Self {
         let mut errors = Vec::new();
@@ -138,11 +219,13 @@ impl GameTrackerApp {
             }
         };
         // A settings error was already reported above.
+        let timer_on_launch = repo.get_setting(LAUNCH_TIMER_SETTING).ok().flatten().as_deref() == Some("true");
         let log_timing = repo
             .get_setting(LOG_TIMING_SETTING)
             .ok()
             .flatten()
             .map_or_else(LogTiming::default, |v| LogTiming::parse(&v));
+
         let achievements = repo.get_all_achievements().unwrap_or_else(|e| {
             errors.push(format!("Could not load achievements: {e}"));
             HashMap::new()
@@ -156,6 +239,15 @@ impl GameTrackerApp {
             .filter_map(|id| id.trim().parse().ok())
             .filter(|id| games.contains_key(id))
             .collect();
+        // Settings errors were already reported above.
+        let setting = |key| repo.get_setting(key).ok().flatten();
+        let sort = setting(SORT_SETTING).map_or_else(SortOrder::default, |v| SortOrder::parse(&v));
+        let group_by = setting(GROUP_SETTING).map_or_else(GroupBy::default, |v| GroupBy::parse(&v));
+        let show_hidden = setting(SHOW_HIDDEN_SETTING).as_deref() == Some("true");
+        let collapsed_groups = setting(COLLAPSED_SETTING)
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+
         let status =(!errors.is_empty()).then(|| Status { message: errors.join(" "), is_error: true });
         let stats = sessions.iter().map(|(id, list)| (*id, sessions::summarize(list))).collect();
         let mut app = Self {
@@ -168,6 +260,7 @@ impl GameTrackerApp {
             alarm_notice: None,
             log_timing,
             timer_enabled,
+            timer_on_launch,
             log_form: None,
             confirm_delete_session: None,
             settings_open: false,
@@ -180,9 +273,13 @@ impl GameTrackerApp {
             edit_inputs: EditInputs::default(),
             tags: Vec::new(),
             platform_manager: PlatformManager::default(),
-            game_list: Vec::new(),
+            game_groups: Vec::new(),
+            hidden_matches: 0,
             filter_expression: String::new(),
-            sort: SortOrder::default(),
+            sort,
+            group_by,
+            show_hidden,
+            collapsed_groups,
             selected_game: None,
             draft: None,
             pending: None,
@@ -198,13 +295,37 @@ impl GameTrackerApp {
     /// Re-filters and re-sorts the list. Call after games change: it also
     /// rebuilds the tag list used for suggestions.
     fn refresh_list(&mut self) {
-        self.game_list = library::filter_and_sort(
+        let mut ids = library::filter_and_sort(
             &self.games,
             &self.stats,
             &self.filter_expression,
             self.sort,
         );
+        self.hidden_matches = ids.iter().filter(|id| self.games[id].is_hidden()).count();
+        if !self.show_hidden {
+            ids.retain(|id| !self.games[id].is_hidden());
+        }
+        self.game_groups = library::group_games(&ids, &self.games, &self.stats, self.group_by);
         self.tags = library::tags_by_use(&self.games);
+    }
+
+    /// Saves how the library list is sorted, grouped and filtered, so it's the
+    /// same next time.
+    fn save_list_view(&mut self) {
+        let mut collapsed: Vec<&String> = self.collapsed_groups.iter().collect();
+        collapsed.sort();
+        let collapsed = serde_json::to_string(&collapsed).unwrap_or_else(|_| "[]".into());
+        let result = [
+            (SORT_SETTING, self.sort.key()),
+            (GROUP_SETTING, self.group_by.key()),
+            (SHOW_HIDDEN_SETTING, if self.show_hidden { "true" } else { "false" }),
+            (COLLAPSED_SETTING, collapsed.as_str()),
+        ]
+        .into_iter()
+        .try_for_each(|(key, value)| self.repo.set_setting(key, value));
+        if let Err(e) = result {
+            self.error(format!("Could not save the list view: {e}"));
+        }
     }
 
     /// Reloads the platform list, e.g. after saving a game may have created one.
@@ -564,6 +685,13 @@ impl GameTrackerApp {
         }
     }
 
+    fn set_timer_on_launch(&mut self, enabled: bool) {
+        match self.repo.set_setting(LAUNCH_TIMER_SETTING, if enabled { "true" } else { "false" }) {
+            Ok(()) => self.timer_on_launch = enabled,
+            Err(e) => self.error(format!("Could not save settings: {e}")),
+        }
+    }
+
     fn set_timer_enabled(&mut self, enabled: bool) {
         match self.repo.set_setting(TIMER_SETTING, if enabled { "true" } else { "false" }) {
             Ok(()) => self.timer_enabled = enabled,
@@ -649,6 +777,24 @@ impl GameTrackerApp {
         }
     }
 
+    /// Hides a game from the library list, or shows it again.
+    fn set_hidden(&mut self, id: GameId, hidden: bool) {
+        let Some(mut game) = self.games.get(&id).cloned() else { return };
+        game.set_hidden(hidden);
+        match self.repo.save_game(&mut game, Some(id)) {
+            Ok(_) => {
+                self.info(if hidden {
+                    format!("Hid \"{}\". Tick \"Show hidden\" under the search box to see it again.", game.title)
+                } else {
+                    format!("\"{}\" is shown in the library again.", game.title)
+                });
+                self.games.insert(id, game);
+                self.refresh_list();
+            }
+            Err(e) => self.error(format!("Could not save: {e}")),
+        }
+    }
+
     fn delete_selected(&mut self) {
         let Some(id) = self.selected_game else { return };
         match self.repo.remove_game(id) {
@@ -676,6 +822,19 @@ impl GameTrackerApp {
         let Some(game) = self.games.get(&id) else { return };
         let title = game.title.clone();
         match game.launch_command().map(launch::launch) {
+            Some(Ok(())) if self.timer_on_launch && !self.timers.contains_key(&id) => {
+                let timer = Timer::new(Timestamp::now(), None);
+                match self.repo.start_timer(id, &timer) {
+                    Ok(()) => {
+                        self.timers.insert(id, timer);
+                        self.alarms_shown.remove(&id);
+                        self.info(format!(
+                            "Launched \"{title}\" and started its timer. Stop the timer when you're done to log the session."
+                        ));
+                    }
+                    Err(e) => self.error(format!("Launched \"{title}\", but could not start the timer: {e}")),
+                }
+            }
             Some(Ok(())) => {
                 self.info(format!("Launched \"{title}\". Have fun, and log the session when you're done!"))
             }
@@ -784,6 +943,7 @@ impl GameTrackerApp {
         }
         let mut open = true;
         let mut timer_enabled = self.timer_enabled;
+        let mut timer_on_launch = self.timer_on_launch;
         egui::Window::new("Settings")
             .collapsible(false)
             .resizable(false)
@@ -795,10 +955,20 @@ impl GameTrackerApp {
                      form with the time filled in. It only runs when you start it, and it \
                      doesn't watch your other programs.",
                 );
+                ui.add_space(8.0);
+                ui.checkbox(&mut timer_on_launch, "Start the timer when I press Play");
+                ui.weak(
+                    "Launching a game from here starts its timer. Stop it when you're done \
+                     and the log form opens with the time filled in. The app can't tell when \
+                     the game closes (it doesn't watch other programs), so you stop it yourself.",
+                );
             });
         self.settings_open = open;
         if timer_enabled != self.timer_enabled {
             self.set_timer_enabled(timer_enabled);
+        }
+        if timer_on_launch != self.timer_on_launch {
+            self.set_timer_on_launch(timer_on_launch);
         }
     }
 
@@ -1039,20 +1209,40 @@ impl GameTrackerApp {
                     }
                     changed = true;
                 }
-                ui.horizontal(|ui| {
+                let mut view_changed = false;
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Sort:");
                     egui::ComboBox::from_id_salt("sort")
                         .selected_text(self.sort.label())
                         .show_ui(ui, |ui| {
                             for order in SortOrder::ALL {
-                                changed |= ui
+                                view_changed |= ui
                                     .selectable_value(&mut self.sort, order, order.label())
                                     .changed();
                             }
                         });
+                    ui.label("Group:");
+                    egui::ComboBox::from_id_salt("group_by")
+                        .selected_text(self.group_by.label())
+                        .show_ui(ui, |ui| {
+                            for by in GroupBy::ALL {
+                                view_changed |= ui.selectable_value(&mut self.group_by, by, by.label()).changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text("Split the list into groups you can fold away. Games keep the sort order inside each group.");
                 });
-                if changed {
+                if self.hidden_matches > 0 || self.show_hidden {
+                    view_changed |= ui
+                        .checkbox(&mut self.show_hidden, format!("Show hidden ({})", self.hidden_matches))
+                        .on_hover_text("Right-click a game in the list to hide it or show it again")
+                        .changed();
+                }
+                if changed || view_changed {
                     self.refresh_list();
+                }
+                if view_changed {
+                    self.save_list_view();
                 }
                 ui.separator();
 
@@ -1060,31 +1250,66 @@ impl GameTrackerApp {
                     ui.label("No games added yet");
                     return;
                 }
-                if self.game_list.is_empty() {
-                    ui.label("No results found");
+                if self.game_groups.is_empty() {
+                    ui.label(if self.hidden_matches > 0 { "No results found (some are hidden)" } else { "No results found" });
                     return;
                 }
-                let mut clicked = None;
+                let mut row_action = None;
+                let mut toggle_group = None;
+                // The game being edited can't be changed from the list, or the draft would overwrite it.
+                let editing = self.draft.is_some().then_some(self.selected_game).flatten();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for id in &self.game_list {
-                        let selected = Some(*id) == self.selected_game;
-                        let game = &self.games[id];
-                        let status = game.status().map(|s| s.status);
-                        let icon = status.and_then(PlayStatus::icon);
-                        let label = [self.timers.contains_key(id).then_some("⏱"), icon, Some(game.title.as_str())]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        let mut item = ui.selectable_label(selected, label);
-                        if let (Some(status), Some(_)) = (status, icon) {
-                            item = item.on_hover_text(status.label());
+                    for group in &self.game_groups {
+                        let mut rows = |ui: &mut egui::Ui| {
+                            for id in &group.ids {
+                                let row = game_row(
+                                    ui,
+                                    &self.games[id],
+                                    Some(*id) == self.selected_game,
+                                    self.timers.contains_key(id),
+                                    editing != Some(*id),
+                                );
+                                if let Some(action) = row {
+                                    row_action = Some((*id, action));
+                                }
+                            }
+                        };
+                        if self.group_by == GroupBy::None {
+                            rows(ui);
+                            continue;
                         }
-                        if item.clicked() {
-                            clicked = Some(if selected { None } else { Some(*id) });
+                        let open = !self.collapsed_groups.contains(&group.key);
+                        let header = egui::CollapsingHeader::new(
+                            egui::RichText::new(format!("{}  ({})", group.label, group.ids.len())).strong(),
+                        )
+                        .id_salt(&group.key)
+                        .open(Some(open))
+                        .show(ui, rows);
+                        if header.header_response.clicked() {
+                            toggle_group = Some(group.key.clone());
                         }
                     }
                 });
+                if let Some(key) = toggle_group {
+                    if !self.collapsed_groups.remove(&key) {
+                        self.collapsed_groups.insert(key);
+                    }
+                    self.save_list_view();
+                }
+                let clicked = match row_action {
+                    Some((id, RowAction::Click)) => {
+                        Some(if Some(id) == self.selected_game { None } else { Some(id) })
+                    }
+                    Some((id, RowAction::SetStatus(status))) => {
+                        self.set_status(id, status);
+                        None
+                    }
+                    Some((id, RowAction::SetHidden(hidden))) => {
+                        self.set_hidden(id, hidden);
+                        None
+                    }
+                    None => None,
+                };
                 if let Some(target) = clicked {
                     self.request(PendingAction::Select(target));
                 }
@@ -1292,6 +1517,7 @@ impl GameTrackerApp {
                         }
                         Some(DetailAction::LogSession) => self.open_log_form(id, None),
                         Some(DetailAction::SetStatus(status)) => self.set_status(id, status),
+                        Some(DetailAction::SetHidden(hidden)) => self.set_hidden(id, hidden),
                         Some(DetailAction::StartTimer(alarm)) => self.start_timer(id, alarm),
                         Some(DetailAction::StopTimer) => {
                             let started = self.timers.get(&id).map(|t| t.started);
