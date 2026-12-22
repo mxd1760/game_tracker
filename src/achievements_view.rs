@@ -24,6 +24,7 @@ use crate::achievements::{
     self, Achievement, AchievementId, AchievementSource, Progress, RadarAxis, unlocks_per_month,
 };
 use crate::game_listing::{GameId, GameListing};
+use crate::library;
 
 /// How many games can be in "Working on". Few on purpose: it's a focus list.
 pub const MAX_FOCUS: usize = 5;
@@ -42,6 +43,10 @@ pub struct AchievementsPage {
     /// An achievement awaiting a second click to delete.
     confirm_delete: Option<AchievementId>,
     hide_unlocked: bool,
+    /// What's typed in the search box of the "+ Add a game" dropdown.
+    focus_search: String,
+    /// What's typed in the search box of the "Game:" dropdown.
+    game_search: String,
 }
 
 #[derive(Default)]
@@ -170,19 +175,18 @@ fn focus_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData
                 data.games.iter().filter(|(id, _)| !data.focus.contains(id)).collect();
             // Games with achievements first, then by title.
             candidates.sort_by_key(|(id, g)| (!data.achievements.contains_key(id), g.title.to_lowercase()));
-            egui::ComboBox::from_id_salt("focus_add").selected_text("+ Add a game").height(300.0).show_ui(ui, |ui| {
-                for (id, game) in candidates {
-                    let progress = Progress::of(data.achievements.get(id).into_iter().flatten());
-                    let label = if progress.total > 0 {
-                        format!("{}  ({}/{})", game.title, progress.unlocked, progress.total)
-                    } else {
-                        game.title.clone()
-                    };
-                    if ui.selectable_label(false, label).clicked() {
-                        action = Some(AchievementAction::Focus(*id));
-                    }
-                }
+            let items = candidates.into_iter().map(|(id, game)| {
+                let progress = Progress::of(data.achievements.get(id).into_iter().flatten());
+                let label = if progress.total > 0 {
+                    format!("{}  ({}/{})", game.title, progress.unlocked, progress.total)
+                } else {
+                    game.title.clone()
+                };
+                (*id, game.title.as_str(), label)
             });
+            if let Some(id) = searchable_game_combo(ui, "focus_add", "+ Add a game", &mut page.focus_search, None, items) {
+                action = Some(AchievementAction::Focus(id));
+            }
         }
     });
     if data.focus.is_empty() {
@@ -236,6 +240,55 @@ fn focus_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData
 
 /// One achievement: a checkbox for personal goals (Steam ones show their state
 /// but can't be changed), title, and optionally its date and delete button.
+/// A dropdown of games with a search box at the top. `items` are
+/// (id, title, label) in the order to show them when nothing is typed; typing
+/// filters by title (best matches first, see [`library::match_rank`]) and Enter
+/// picks the top match. Returns the game that was picked this frame.
+fn searchable_game_combo<'a>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    selected_text: &str,
+    query: &mut String,
+    current: Option<GameId>,
+    items: impl Iterator<Item = (GameId, &'a str, String)>,
+) -> Option<GameId> {
+    let mut picked = None;
+    let shown = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_text)
+        .height(300.0)
+        // Clicking the search box mustn't close the dropdown; picking a game closes it below.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let edit = ui.add(egui::TextEdit::singleline(query).hint_text("🔍 Search games").desired_width(f32::INFINITY));
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !edit.has_focus() {
+                edit.request_focus();
+            }
+            let mut matches: Vec<(u8, GameId, String)> =
+                items.filter_map(|(id, title, label)| library::match_rank(title, query).map(|r| (r, id, label))).collect();
+            matches.sort_by_key(|(r, ..)| *r); // stable: keeps the given order within a rank
+            if enter {
+                picked = matches.first().map(|(_, id, _)| *id);
+            }
+            ui.separator();
+            if matches.is_empty() {
+                ui.weak("No games match.");
+            }
+            for (_, id, label) in matches {
+                if ui.selectable_label(current == Some(id), label).clicked() {
+                    picked = Some(id);
+                }
+            }
+            if picked.is_some() {
+                ui.close();
+            }
+        });
+    if shown.inner.is_none() {
+        query.clear(); // closed: start fresh next time
+    }
+    picked
+}
+
 fn achievement_row(ui: &mut egui::Ui, a: &Achievement, confirm_delete: Option<&mut Option<AchievementId>>) -> Option<AchievementAction> {
     let mut action = None;
     let id = a.id?;
@@ -292,11 +345,10 @@ fn game_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData)
         let mut games: Vec<(&GameId, &GameListing)> = data.games.iter().collect();
         games.sort_by_key(|(id, g)| (!data.achievements.contains_key(id), g.title.to_lowercase()));
         let selected = page.selected_game.and_then(|id| data.games.get(&id)).map_or("Pick a game", |g| g.title.as_str());
-        egui::ComboBox::from_id_salt("achievement_game").selected_text(selected).height(300.0).show_ui(ui, |ui| {
-            for (id, game) in games {
-                ui.selectable_value(&mut page.selected_game, Some(*id), &game.title);
-            }
-        });
+        let items = games.into_iter().map(|(id, game)| (*id, game.title.as_str(), game.title.clone()));
+        if let Some(id) = searchable_game_combo(ui, "achievement_game", selected, &mut page.game_search, page.selected_game, items) {
+            page.selected_game = Some(id);
+        }
         if let Some(id) = page.selected_game.filter(|id| data.games.contains_key(id)) {
             if ui.small_button("Show in library").clicked() {
                 action = Some(AchievementAction::OpenGame(id));

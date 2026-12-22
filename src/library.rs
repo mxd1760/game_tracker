@@ -247,23 +247,26 @@ pub fn tags_by_use(games: &HashMap<GameId, GameListing>) -> Vec<String> {
 /// a word starting with it, then names containing it anywhere. Ignores case.
 /// An empty query matches everything.
 pub fn rank_matches<'a>(names: &[&'a str], query: &str) -> Vec<&'a str> {
-    let query = query.trim().to_lowercase();
-    let rank = |name: &str| {
-        let name = name.to_lowercase();
-        if name.starts_with(&query) {
-            Some(0)
-        } else if name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&query)) {
-            Some(1)
-        } else if name.contains(&query) {
-            Some(2)
-        } else {
-            None
-        }
-    };
-    let mut ranked: Vec<(usize, &str)> =
-        names.iter().filter_map(|n| rank(n).map(|r| (r, *n))).collect();
+    let mut ranked: Vec<(u8, &str)> =
+        names.iter().filter_map(|n| match_rank(n, query).map(|r| (r, *n))).collect();
     ranked.sort_by_key(|(r, _)| *r); // stable: keeps the given order within a rank
     ranked.into_iter().map(|(_, n)| n).collect()
+}
+
+/// How well `name` matches `query` for [`rank_matches`]: 0 = starts with it,
+/// 1 = a word starts with it, 2 = contains it, `None` = no match. Ignores case.
+pub fn match_rank(name: &str, query: &str) -> Option<u8> {
+    let query = query.trim().to_lowercase();
+    let name = name.to_lowercase();
+    if name.starts_with(&query) {
+        Some(0)
+    } else if name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&query)) {
+        Some(1)
+    } else if name.contains(&query) {
+        Some(2)
+    } else {
+        None
+    }
 }
 
 /// The kind of name a search term is being completed with.
