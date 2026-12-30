@@ -79,7 +79,10 @@ impl Session {
     /// Trims the note and clamps enjoyment (0 counts as "not given").
     pub fn tidy(&mut self) {
         self.note = self.note.trim().to_owned();
-        self.enjoyment = self.enjoyment.filter(|e| *e > 0).map(|e| e.min(MAX_ENJOYMENT));
+        self.enjoyment = self
+            .enjoyment
+            .filter(|e| *e > 0)
+            .map(|e| e.min(MAX_ENJOYMENT));
     }
 
     /// Why this session can't be saved, if anything. `now` is the local time.
@@ -108,7 +111,9 @@ impl Session {
 
     /// Sets the start so that the session ends at `end`: `end` minus its duration.
     pub fn set_start_from_end(&mut self, end: DateTime) {
-        let start = end.checked_sub(i64::from(self.minutes).minutes()).unwrap_or(end);
+        let start = end
+            .checked_sub(i64::from(self.minutes).minutes())
+            .unwrap_or(end);
         self.set_start(start);
     }
 
@@ -161,13 +166,18 @@ pub struct Timer {
 
 impl Timer {
     pub fn new(started: Timestamp, alarm_minutes: Option<u32>) -> Self {
-        Self { started, alarm_minutes: alarm_minutes.filter(|m| *m > 0) }
+        Self {
+            started,
+            alarm_minutes: alarm_minutes.filter(|m| *m > 0),
+        }
     }
 
     /// When the alarm goes off, if one is set.
     pub fn alarm_at(&self) -> Option<Timestamp> {
         let minutes = i64::from(self.alarm_minutes?);
-        self.started.checked_add(jiff::SignedDuration::from_mins(minutes)).ok()
+        self.started
+            .checked_add(jiff::SignedDuration::from_mins(minutes))
+            .ok()
     }
 
     pub fn alarm_due(&self, now: Timestamp) -> bool {
@@ -176,7 +186,8 @@ impl Timer {
 
     /// Moves the alarm to `extra` minutes from `now` (a snooze).
     pub fn snooze(&mut self, now: Timestamp, extra: u32) {
-        let elapsed = u32::try_from(now.duration_since(self.started).as_mins().max(0)).unwrap_or(u32::MAX);
+        let elapsed =
+            u32::try_from(now.duration_since(self.started).as_mins().max(0)).unwrap_or(u32::MAX);
         self.alarm_minutes = Some(elapsed.saturating_add(extra).max(1));
     }
 }
@@ -220,7 +231,10 @@ pub fn sort_newest_first(sessions: &mut [Session]) {
 
 /// The ordering used by [`sort_newest_first`].
 pub fn newest_first(a: &Session, b: &Session) -> std::cmp::Ordering {
-    b.played_on.cmp(&a.played_on).then(b.start_time.cmp(&a.start_time)).then(b.id.cmp(&a.id))
+    b.played_on
+        .cmp(&a.played_on)
+        .then(b.start_time.cmp(&a.start_time))
+        .then(b.id.cmp(&a.id))
 }
 
 /// e.g. "14:05" (24-hour clock).
@@ -249,14 +263,20 @@ pub fn relative_day(date: Date, today: Date) -> String {
 /// least 1 (stopping a timer always proposes a loggable duration).
 pub fn timer_minutes(started: Timestamp, now: Timestamp) -> u32 {
     let seconds = now.duration_since(started).as_secs().max(0);
-    u32::try_from((seconds + 30) / 60).unwrap_or(u32::MAX).max(1)
+    u32::try_from((seconds + 30) / 60)
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 /// Elapsed time as "1:05:09" (or "5:09" under an hour).
 pub fn format_elapsed(started: Timestamp, now: Timestamp) -> String {
     let s = now.duration_since(started).as_secs().max(0);
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 /// A detail the game is missing that the log form can offer to fill in.
@@ -332,18 +352,18 @@ impl GapAnswer {
             GapAnswer::Platform(text) => {
                 game.platforms.extend(text.split(',').map(str::to_owned));
             }
-            GapAnswer::Rating(Some(r)) => {
-                game.metadata.push(GameMetadata::PersonalRating(None, (*r).min(MAX_RATING)))
-            }
+            GapAnswer::Rating(Some(r)) => game
+                .metadata
+                .push(GameMetadata::PersonalRating(None, (*r).min(MAX_RATING))),
             GapAnswer::Rating(None) => {}
             GapAnswer::Tags(text) => {
                 for tag in text.split(',') {
                     game.metadata.push(GameMetadata::Tag(None, tag.to_owned()));
                 }
             }
-            GapAnswer::LaunchCommand(cmd) => {
-                game.metadata.push(GameMetadata::LaunchCommand(None, cmd.clone()))
-            }
+            GapAnswer::LaunchCommand(cmd) => game
+                .metadata
+                .push(GameMetadata::LaunchCommand(None, cmd.clone())),
         }
         game.tidy();
         (game.metadata.len(), game.platforms.len()) != before
@@ -356,14 +376,24 @@ mod tests {
     use jiff::civil::{date, time};
 
     fn session(day: i8, minutes: u32) -> Session {
-        Session { minutes, ..Session::new(1, date(2026, 12, day)) }
+        Session {
+            minutes,
+            ..Session::new(1, date(2026, 12, day))
+        }
     }
 
     #[test]
     fn summary_adds_up_sessions() {
         assert_eq!(summarize(&[]), SessionStats::default());
         let stats = summarize(&[session(3, 30), session(1, 45), session(2, 5)]);
-        assert_eq!(stats, SessionStats { count: 3, minutes: 80, last_played: Some(date(2026, 12, 3)) });
+        assert_eq!(
+            stats,
+            SessionStats {
+                count: 3,
+                minutes: 80,
+                last_played: Some(date(2026, 12, 3))
+            }
+        );
     }
 
     #[test]
@@ -396,7 +426,13 @@ mod tests {
         let mut evening = session(2, 1);
         evening.id = Some(5);
         evening.start_time = Some(time(20, 15, 0, 0));
-        let mut list = vec![a.clone(), morning.clone(), c.clone(), evening.clone(), b.clone()];
+        let mut list = vec![
+            a.clone(),
+            morning.clone(),
+            c.clone(),
+            evening.clone(),
+            b.clone(),
+        ];
         sort_newest_first(&mut list);
         assert_eq!(list, vec![evening, morning, c, b, a]);
     }
@@ -405,7 +441,10 @@ mod tests {
     fn start_from_end_drops_seconds_and_crosses_midnight() {
         let mut s = session(3, 90);
         s.set_start_from_end(date(2026, 12, 3).at(0, 30, 45, 0));
-        assert_eq!((s.played_on, s.start_time), (date(2026, 12, 2), Some(time(23, 0, 0, 0))));
+        assert_eq!(
+            (s.played_on, s.start_time),
+            (date(2026, 12, 2), Some(time(23, 0, 0, 0)))
+        );
         assert_eq!(s.started(), Some(date(2026, 12, 2).at(23, 0, 0, 0)));
         assert_eq!(format_time(time(9, 5, 0, 0)), "09:05");
     }
@@ -415,11 +454,18 @@ mod tests {
         let now = date(2026, 12, 5).at(15, 21, 40, 0);
         let mut s = session(5, 60);
         s.set_start_relative_to(now, LogTiming::StartingNow);
-        assert_eq!(s.start_time, Some(time(15, 21, 0, 0)), "starts now, not an hour ago");
+        assert_eq!(
+            s.start_time,
+            Some(time(15, 21, 0, 0)),
+            "starts now, not an hour ago"
+        );
         s.set_start_relative_to(now, LogTiming::JustFinished);
         assert_eq!(s.start_time, Some(time(14, 21, 0, 0)));
 
-        assert_eq!(LogTiming::parse(LogTiming::JustFinished.as_str()), LogTiming::JustFinished);
+        assert_eq!(
+            LogTiming::parse(LogTiming::JustFinished.as_str()),
+            LogTiming::JustFinished
+        );
         assert_eq!(LogTiming::parse("junk"), LogTiming::StartingNow);
     }
 
@@ -427,8 +473,15 @@ mod tests {
     fn timer_alarms() {
         let at = |s: i64| Timestamp::from_second(1_000_000 + s).unwrap();
         let plain = Timer::new(at(0), None);
-        assert_eq!((plain.alarm_at(), plain.alarm_due(at(99_999))), (None, false));
-        assert_eq!(Timer::new(at(0), Some(0)).alarm_minutes, None, "zero means no alarm");
+        assert_eq!(
+            (plain.alarm_at(), plain.alarm_due(at(99_999))),
+            (None, false)
+        );
+        assert_eq!(
+            Timer::new(at(0), Some(0)).alarm_minutes,
+            None,
+            "zero means no alarm"
+        );
 
         let mut t = Timer::new(at(0), Some(60));
         assert!(!t.alarm_due(at(3599)));
@@ -447,7 +500,10 @@ mod tests {
         assert_eq!(session(2, 10).problem(now), None);
         let mut later_today = session(2, 10);
         later_today.start_time = Some(time(15, 31, 0, 0));
-        assert!(later_today.problem(now).is_some(), "start time in the future");
+        assert!(
+            later_today.problem(now).is_some(),
+            "start time in the future"
+        );
         later_today.start_time = Some(time(15, 30, 0, 0));
         assert_eq!(later_today.problem(now), None);
 
@@ -455,7 +511,10 @@ mod tests {
         s.note = "  boss fight \n".into();
         s.enjoyment = Some(9);
         s.tidy();
-        assert_eq!((s.note.as_str(), s.enjoyment), ("boss fight", Some(MAX_ENJOYMENT)));
+        assert_eq!(
+            (s.note.as_str(), s.enjoyment),
+            ("boss fight", Some(MAX_ENJOYMENT))
+        );
         s.enjoyment = Some(0);
         s.tidy();
         assert_eq!(s.enjoyment, None);
@@ -464,17 +523,24 @@ mod tests {
     #[test]
     fn gaps_rotate_and_disappear_when_filled() {
         let mut game = GameListing::from_title("G".into());
-        assert_eq!(gaps(&game, true), vec![Gap::Platform, Gap::Rating, Gap::Tags, Gap::LaunchCommand]);
+        assert_eq!(
+            gaps(&game, true),
+            vec![Gap::Platform, Gap::Rating, Gap::Tags, Gap::LaunchCommand]
+        );
         assert_eq!(pick_gap(&game, true, 0), Some(Gap::Platform));
         assert_eq!(pick_gap(&game, true, 2), Some(Gap::Tags));
         assert_eq!(pick_gap(&game, true, 7), Some(Gap::LaunchCommand));
         // A console game is never asked for a launch command.
-        assert_eq!(gaps(&game, false), vec![Gap::Platform, Gap::Rating, Gap::Tags]);
+        assert_eq!(
+            gaps(&game, false),
+            vec![Gap::Platform, Gap::Rating, Gap::Tags]
+        );
 
         game.platforms.push("Steam".into());
         game.metadata.push(GameMetadata::PersonalRating(None, 7));
         game.metadata.push(GameMetadata::Tag(None, "rpg".into()));
-        game.metadata.push(GameMetadata::LaunchCommand(None, "x".into()));
+        game.metadata
+            .push(GameMetadata::LaunchCommand(None, "x".into()));
         assert_eq!(pick_gap(&game, true, 0), None);
     }
 

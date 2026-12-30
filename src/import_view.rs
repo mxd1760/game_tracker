@@ -45,7 +45,9 @@ impl Default for ImportWizard {
         Self {
             open: false,
             source: Source::default(),
-            steam_path: import::find_steam().map(|p| p.display().to_string()).unwrap_or_default(),
+            steam_path: import::find_steam()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             folder_path: String::new(),
             folder_mode: FolderMode::default(),
             extensions: import::DEFAULT_ROM_EXTENSIONS.to_owned(),
@@ -175,8 +177,12 @@ fn source_step(ui: &mut egui::Ui, wizard: &mut ImportWizard, games: &HashMap<Gam
             }
             ui.horizontal(|ui| {
                 ui.label("Platform:");
-                ui.add(egui::TextEdit::singleline(&mut wizard.folder_platform).desired_width(200.0))
-                    .on_hover_text("Given to every game found; you can change it per game in the next step");
+                ui.add(
+                    egui::TextEdit::singleline(&mut wizard.folder_platform).desired_width(200.0),
+                )
+                .on_hover_text(
+                    "Given to every game found; you can change it per game in the next step",
+                );
             });
         }
     }
@@ -185,7 +191,13 @@ fn source_step(ui: &mut egui::Ui, wizard: &mut ImportWizard, games: &HashMap<Gam
         Source::Steam => !wizard.steam_path.trim().is_empty(),
         Source::Folder => !wizard.folder_path.trim().is_empty(),
     };
-    if ui.add_enabled(ready, egui::Button::new(egui::RichText::new("Find games").strong())).clicked() {
+    if ui
+        .add_enabled(
+            ready,
+            egui::Button::new(egui::RichText::new("Find games").strong()),
+        )
+        .clicked()
+    {
         wizard.scan(games);
     }
 }
@@ -199,56 +211,104 @@ fn review_step(ui: &mut egui::Ui, wizard: &mut ImportWizard) -> Option<Vec<GameL
     let candidates = wizard.candidates.as_mut()?;
 
     let selected = candidates.iter().filter(|c| c.selected).count();
-    let duplicates = candidates.iter().filter(|c| c.duplicate_of.is_some()).count();
-    ui.label(format!("Found {} games. Untick any you don't want, and fix titles if needed.", candidates.len()));
+    let duplicates = candidates
+        .iter()
+        .filter(|c| c.duplicate_of.is_some())
+        .count();
+    ui.label(format!(
+        "Found {} games. Untick any you don't want, and fix titles if needed.",
+        candidates.len()
+    ));
     if duplicates > 0 {
-        ui.weak(format!("{duplicates} look like games already in your library and are unticked."));
+        ui.weak(format!(
+            "{duplicates} look like games already in your library and are unticked."
+        ));
     }
     ui.horizontal(|ui| {
         ui.label("Filter:");
         ui.add(egui::TextEdit::singleline(filter).desired_width(160.0));
         let needle = filter.trim().to_lowercase();
         let shown = |c: &Candidate| needle.is_empty() || c.title.to_lowercase().contains(&needle);
-        if ui.small_button("Tick all").on_hover_text("Ticks every shown game").clicked() {
-            candidates.iter_mut().filter(|c| shown(c)).for_each(|c| c.selected = true);
+        if ui
+            .small_button("Tick all")
+            .on_hover_text("Ticks every shown game")
+            .clicked()
+        {
+            candidates
+                .iter_mut()
+                .filter(|c| shown(c))
+                .for_each(|c| c.selected = true);
         }
         if ui.small_button("Untick all").clicked() {
-            candidates.iter_mut().filter(|c| shown(c)).for_each(|c| c.selected = false);
+            candidates
+                .iter_mut()
+                .filter(|c| shown(c))
+                .for_each(|c| c.selected = false);
         }
     });
-    if candidates.iter().any(|c| c.playtime_minutes.is_some_and(|m| m > 0)) {
-        ui.checkbox(with_playtime, "Use Steam's playtime as each game's earlier playtime")
-            .on_hover_text("Read from Steam's local files. Your own logged sessions are added on top.");
+    if candidates
+        .iter()
+        .any(|c| c.playtime_minutes.is_some_and(|m| m > 0))
+    {
+        ui.checkbox(
+            with_playtime,
+            "Use Steam's playtime as each game's earlier playtime",
+        )
+        .on_hover_text("Read from Steam's local files. Your own logged sessions are added on top.");
     }
 
     let needle = filter.trim().to_lowercase();
-    egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-        egui::Grid::new("import_review").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
-            ui.strong("");
-            ui.strong("Title");
-            ui.strong("Platform");
-            ui.strong("Launch / notes");
-            ui.end_row();
-            for c in candidates.iter_mut().filter(|c| needle.is_empty() || c.title.to_lowercase().contains(&needle)) {
-                ui.checkbox(&mut c.selected, "");
-                ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(220.0));
-                ui.add(egui::TextEdit::singleline(&mut c.platform).desired_width(110.0));
-                ui.horizontal(|ui| {
-                    if let Some(existing) = &c.duplicate_of {
-                        ui.colored_label(ui.visuals().warn_fg_color, "In library")
-                            .on_hover_text(format!("Looks like \"{existing}\", which you already have"));
+    egui::ScrollArea::vertical()
+        .max_height(380.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new("import_review")
+                .num_columns(4)
+                .striped(true)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    ui.strong("");
+                    ui.strong("Title");
+                    ui.strong("Platform");
+                    ui.strong("Launch / notes");
+                    ui.end_row();
+                    for c in candidates
+                        .iter_mut()
+                        .filter(|c| needle.is_empty() || c.title.to_lowercase().contains(&needle))
+                    {
+                        ui.checkbox(&mut c.selected, "");
+                        ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(220.0));
+                        ui.add(egui::TextEdit::singleline(&mut c.platform).desired_width(110.0));
+                        ui.horizontal(|ui| {
+                            if let Some(existing) = &c.duplicate_of {
+                                ui.colored_label(ui.visuals().warn_fg_color, "In library")
+                                    .on_hover_text(format!(
+                                        "Looks like \"{existing}\", which you already have"
+                                    ));
+                            }
+                            if let Some(m) = c.playtime_minutes.filter(|m| *m > 0) {
+                                ui.weak(format_playtime(m))
+                                    .on_hover_text("Playtime according to Steam");
+                            }
+                            let launch = if c.launch_command.is_empty() {
+                                "no launch command found"
+                            } else {
+                                &c.launch_command
+                            };
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(launch).weak().monospace())
+                                    .truncate(),
+                            )
+                            .on_hover_text(format!(
+                                "{}\nFound at {}",
+                                launch,
+                                c.source_path.display()
+                            ));
+                        });
+                        ui.end_row();
                     }
-                    if let Some(m) = c.playtime_minutes.filter(|m| *m > 0) {
-                        ui.weak(format_playtime(m)).on_hover_text("Playtime according to Steam");
-                    }
-                    let launch = if c.launch_command.is_empty() { "no launch command found" } else { &c.launch_command };
-                    ui.add(egui::Label::new(egui::RichText::new(launch).weak().monospace()).truncate())
-                        .on_hover_text(format!("{}\nFound at {}", launch, c.source_path.display()));
                 });
-                ui.end_row();
-            }
         });
-    });
 
     ui.separator();
     ui.horizontal(|ui| {
@@ -259,12 +319,23 @@ fn review_step(ui: &mut egui::Ui, wizard: &mut ImportWizard) -> Option<Vec<GameL
             1 => "Import 1 game".to_owned(),
             n => format!("Import {n} games"),
         };
-        let blank = candidates.iter().any(|c| c.selected && c.title.trim().is_empty());
+        let blank = candidates
+            .iter()
+            .any(|c| c.selected && c.title.trim().is_empty());
         let import = ui
-            .add_enabled(selected > 0 && !blank, egui::Button::new(egui::RichText::new(label).strong()))
+            .add_enabled(
+                selected > 0 && !blank,
+                egui::Button::new(egui::RichText::new(label).strong()),
+            )
             .on_disabled_hover_text("Every ticked game needs a title");
         if import.clicked() {
-            result = Some(candidates.iter().filter(|c| c.selected).map(|c| c.to_listing(*with_playtime)).collect());
+            result = Some(
+                candidates
+                    .iter()
+                    .filter(|c| c.selected)
+                    .map(|c| c.to_listing(*with_playtime))
+                    .collect(),
+            );
         }
     });
     if back {

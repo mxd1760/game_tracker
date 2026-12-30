@@ -109,7 +109,9 @@ fn same_name(a: &str, b: &str) -> bool {
 pub fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
         let end = egui::text::CCursor::new(text.chars().count());
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(ctx, id);
     }
 }

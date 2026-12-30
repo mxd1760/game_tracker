@@ -98,13 +98,19 @@ impl Candidate {
             game.platforms.push(self.platform.clone());
         }
         if !self.launch_command.trim().is_empty() {
-            game.metadata.push(GameMetadata::LaunchCommand(None, self.launch_command.clone()));
+            game.metadata.push(GameMetadata::LaunchCommand(
+                None,
+                self.launch_command.clone(),
+            ));
         }
         if let Some(app_id) = self.steam_app_id {
             game.metadata.push(GameMetadata::SteamAppId(None, app_id));
             game.metadata.push(GameMetadata::WebsiteLink(
                 None,
-                WebLink { name: "Steam store".into(), url: steam_store_url(app_id) },
+                WebLink {
+                    name: "Steam store".into(),
+                    url: steam_store_url(app_id),
+                },
             ));
         }
         if with_playtime && let Some(minutes) = self.playtime_minutes.filter(|m| *m > 0) {
@@ -127,7 +133,12 @@ pub fn steam_store_url(app_id: u32) -> String {
 /// app id, same launch command, or same title (ignoring case and spacing).
 /// Also unticks repeats within the scan itself.
 pub fn mark_duplicates(candidates: &mut [Candidate], games: &HashMap<GameId, GameListing>) {
-    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
     let mut titles: HashMap<String, String> = HashMap::new();
     let mut commands: HashMap<String, String> = HashMap::new();
     let mut app_ids: HashMap<u32, String> = HashMap::new();
@@ -144,7 +155,11 @@ pub fn mark_duplicates(candidates: &mut [Candidate], games: &HashMap<GameId, Gam
         let found = c
             .steam_app_id
             .and_then(|id| app_ids.get(&id))
-            .or_else(|| (!c.launch_command.is_empty()).then(|| commands.get(&norm(&c.launch_command))).flatten())
+            .or_else(|| {
+                (!c.launch_command.is_empty())
+                    .then(|| commands.get(&norm(&c.launch_command)))
+                    .flatten()
+            })
             .or_else(|| titles.get(&norm(&c.title)))
             .cloned();
         if let Some(existing) = found {
@@ -185,14 +200,19 @@ pub fn default_steam_paths() -> Vec<PathBuf> {
 
 /// The first default path that looks like a Steam install.
 pub fn find_steam() -> Option<PathBuf> {
-    default_steam_paths().into_iter().find(|p| p.join("steamapps").is_dir())
+    default_steam_paths()
+        .into_iter()
+        .find(|p| p.join("steamapps").is_dir())
 }
 
 /// Every installed Steam game, sorted by title.
 pub fn scan_steam(steam_root: &Path) -> Result<Vec<Candidate>, String> {
     let steamapps = steam_root.join("steamapps");
     if !steamapps.is_dir() {
-        return Err(format!("{} doesn't look like a Steam folder (no steamapps folder).", steam_root.display()));
+        return Err(format!(
+            "{} doesn't look like a Steam folder (no steamapps folder).",
+            steam_root.display()
+        ));
     }
     // The main folder is always a library, even if libraryfolders.vdf is missing.
     let mut libraries = vec![steamapps.clone()];
@@ -213,14 +233,20 @@ pub fn scan_steam(steam_root: &Path) -> Result<Vec<Candidate>, String> {
     let playtimes = steam_playtimes(steam_root);
     let mut found: Vec<Candidate> = Vec::new();
     for lib in libraries {
-        let Ok(entries) = fs::read_dir(&lib) else { continue };
+        let Ok(entries) = fs::read_dir(&lib) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if !(name.starts_with("appmanifest_") && name.ends_with(".acf")) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(entry.path()) else { continue };
-            let Some(c) = parse_app_manifest(&text, &lib) else { continue };
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let Some(c) = parse_app_manifest(&text, &lib) else {
+                continue;
+            };
             if found.iter().any(|f| f.steam_app_id == c.steam_app_id) {
                 continue;
             }
@@ -235,7 +261,8 @@ pub fn scan_steam(steam_root: &Path) -> Result<Vec<Candidate>, String> {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase().replace('/', "\\") == b.to_string_lossy().to_lowercase().replace('/', "\\")
+    a.to_string_lossy().to_lowercase().replace('/', "\\")
+        == b.to_string_lossy().to_lowercase().replace('/', "\\")
 }
 
 /// A candidate from one `appmanifest_*.acf`, or `None` for tools/runtimes and
@@ -252,7 +279,10 @@ fn parse_app_manifest(text: &str, library: &Path) -> Option<Candidate> {
     if name.is_empty() || name.to_lowercase().contains("redistributable") {
         return None;
     }
-    let install_dir = state.get("installdir").and_then(Vdf::as_str).unwrap_or_default();
+    let install_dir = state
+        .get("installdir")
+        .and_then(Vdf::as_str)
+        .unwrap_or_default();
     let mut c = Candidate::new(
         name.to_owned(),
         steam_launch_command(app_id),
@@ -272,10 +302,14 @@ fn parse_app_manifest(text: &str, library: &Path) -> Option<Candidate> {
 /// none can be read (it's optional information).
 pub fn steam_playtimes(steam_root: &Path) -> HashMap<u32, u64> {
     let mut playtimes = HashMap::new();
-    let Ok(users) = fs::read_dir(steam_root.join("userdata")) else { return playtimes };
+    let Ok(users) = fs::read_dir(steam_root.join("userdata")) else {
+        return playtimes;
+    };
     for user in users.flatten() {
         let path = user.path().join("config").join("localconfig.vdf");
-        let Ok(text) = fs::read_to_string(path) else { continue };
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
         for (app_id, minutes) in parse_localconfig_playtimes(&text) {
             // Several accounts on one PC: keep the largest.
             let entry = playtimes.entry(app_id).or_insert(0);
@@ -292,7 +326,9 @@ fn parse_localconfig_playtimes(text: &str) -> Vec<(u32, u64)> {
     let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]
         .iter()
         .try_fold(&vdf, |node, key| node.get(key));
-    let Some(Vdf::Map(apps)) = apps else { return Vec::new() };
+    let Some(Vdf::Map(apps)) = apps else {
+        return Vec::new();
+    };
     apps.iter()
         .filter_map(|(id, app)| {
             let minutes = app.get("Playtime")?.as_str()?.parse().ok()?;
@@ -320,7 +356,10 @@ impl Vdf {
     /// The value under `key` (ignoring case), if this is a block.
     pub fn get(&self, key: &str) -> Option<&Vdf> {
         match self {
-            Vdf::Map(items) => items.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v),
+            Vdf::Map(items) => items
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v),
             Vdf::Str(_) => None,
         }
     }
@@ -432,8 +471,14 @@ pub enum FolderMode {
 /// Scans `folder` (not recursively, except that subfolders are searched for
 /// their `.exe`). `extensions` is a comma/space separated list, used in
 /// [`FolderMode::Files`] mode. Results are sorted by title.
-pub fn scan_folder(folder: &Path, mode: FolderMode, extensions: &str, platform: &str) -> Result<Vec<Candidate>, String> {
-    let entries = fs::read_dir(folder).map_err(|e| format!("Could not open {}: {e}", folder.display()))?;
+pub fn scan_folder(
+    folder: &Path,
+    mode: FolderMode,
+    extensions: &str,
+    platform: &str,
+) -> Result<Vec<Candidate>, String> {
+    let entries =
+        fs::read_dir(folder).map_err(|e| format!("Could not open {}: {e}", folder.display()))?;
     let wanted: Vec<String> = extensions
         .split(|c: char| c == ',' || c.is_whitespace())
         .map(|e| e.trim().trim_start_matches('.').to_lowercase())
@@ -449,15 +494,23 @@ pub fn scan_folder(folder: &Path, mode: FolderMode, extensions: &str, platform: 
                     continue;
                 }
                 let exe = main_executable(&path, &name);
-                let command = exe.map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                let command = exe
+                    .map(|e| e.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 found.push(Candidate::new(clean_title(&name), command, platform, path));
             }
             FolderMode::Files if path.is_file() => {
-                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let ext = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
                 if !wanted.contains(&ext) {
                     continue;
                 }
-                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name);
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(name);
                 let command = path.to_string_lossy().into_owned();
                 found.push(Candidate::new(clean_title(&stem), command, platform, path));
             }
@@ -471,9 +524,27 @@ pub fn scan_folder(folder: &Path, mode: FolderMode, extensions: &str, platform: 
 /// Names of executables that are never the game itself.
 fn is_helper_exe(file_name: &str) -> bool {
     const HELPERS: &[&str] = &[
-        "unins", "uninstall", "setup", "install", "crash", "report", "launcherhelper", "redist", "vcredist",
-        "dxsetup", "dotnet", "update", "patch", "config", "settings", "unitycrashhandler", "ue4prereq",
-        "easyanticheat", "notification_helper", "cefprocess", "helper",
+        "unins",
+        "uninstall",
+        "setup",
+        "install",
+        "crash",
+        "report",
+        "launcherhelper",
+        "redist",
+        "vcredist",
+        "dxsetup",
+        "dotnet",
+        "update",
+        "patch",
+        "config",
+        "settings",
+        "unitycrashhandler",
+        "ue4prereq",
+        "easyanticheat",
+        "notification_helper",
+        "cefprocess",
+        "helper",
     ];
     let lower = file_name.to_lowercase();
     HELPERS.iter().any(|h| lower.contains(h))
@@ -487,10 +558,17 @@ pub fn main_executable(folder: &Path, folder_name: &str) -> Option<PathBuf> {
     collect_exes(folder, 0, &mut exes);
     let key = simplify(folder_name);
     exes.into_iter()
-        .filter(|(p, _, _)| p.file_name().is_some_and(|n| !is_helper_exe(&n.to_string_lossy())))
+        .filter(|(p, _, _)| {
+            p.file_name()
+                .is_some_and(|n| !is_helper_exe(&n.to_string_lossy()))
+        })
         .max_by_key(|(p, depth, size)| {
-            let stem = p.file_stem().map(|s| simplify(&s.to_string_lossy())).unwrap_or_default();
-            let resembles = !stem.is_empty() && !key.is_empty() && (key.contains(&stem) || stem.contains(&key));
+            let stem = p
+                .file_stem()
+                .map(|s| simplify(&s.to_string_lossy()))
+                .unwrap_or_default();
+            let resembles =
+                !stem.is_empty() && !key.is_empty() && (key.contains(&stem) || stem.contains(&key));
             (resembles, std::cmp::Reverse(*depth), *size)
         })
         .map(|(p, _, _)| p)
@@ -498,7 +576,9 @@ pub fn main_executable(folder: &Path, folder_name: &str) -> Option<PathBuf> {
 
 fn collect_exes(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, usize, u64)>) {
     const MAX_DEPTH: usize = 2;
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
@@ -506,7 +586,10 @@ fn collect_exes(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, usize, u64)>) 
             if depth < MAX_DEPTH {
                 collect_exes(&path, depth + 1, out);
             }
-        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
             out.push((path, depth, meta.len()));
         }
     }
@@ -514,7 +597,10 @@ fn collect_exes(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, usize, u64)>) 
 
 /// Lowercase letters and digits only, for loose name comparisons.
 fn simplify(s: &str) -> String {
-    s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase()
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase()
 }
 
 /// Turns a folder or file name into a readable title: `_` and `.` become spaces,
@@ -535,16 +621,27 @@ pub fn clean_title(name: &str) -> String {
     let mut words: Vec<&str> = out.split_whitespace().collect();
     // Drop trailing version-like words: v1, v1 2 3, 1.0 (already split on '.').
     while let Some(last) = words.last() {
-        let is_version = last.strip_prefix(['v', 'V']).is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
-            || (words.len() > 1 && last.chars().all(|c| c.is_ascii_digit()) && words.iter().any(|w| w.starts_with(['v', 'V'])));
+        let is_version = last
+            .strip_prefix(['v', 'V'])
+            .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+            || (words.len() > 1
+                && last.chars().all(|c| c.is_ascii_digit())
+                && words.iter().any(|w| w.starts_with(['v', 'V'])));
         if is_version && words.len() > 1 {
             words.pop();
         } else {
             break;
         }
     }
-    let title = words.join(" ").trim_matches(|c: char| c == '-' || c.is_whitespace()).to_owned();
-    if title.is_empty() { name.trim().to_owned() } else { title }
+    let title = words
+        .join(" ")
+        .trim_matches(|c: char| c == '-' || c.is_whitespace())
+        .to_owned();
+    if title.is_empty() {
+        name.trim().to_owned()
+    } else {
+        title
+    }
 }
 
 #[cfg(test)]
@@ -566,14 +663,38 @@ mod tests {
             }"#;
         let vdf = Vdf::parse(text);
         let folders = vdf.get("libraryfolders").unwrap();
-        assert_eq!(folders.get("0").unwrap().get("PATH").unwrap().as_str(), Some(r"C:\Program Files (x86)\Steam"));
-        assert_eq!(folders.get("1").unwrap().get("path").unwrap().as_str(), Some(r"D:\SteamLibrary"));
-        assert_eq!(folders.get("0").unwrap().get("apps").unwrap().get("620").unwrap().as_str(), Some("123"));
+        assert_eq!(
+            folders.get("0").unwrap().get("PATH").unwrap().as_str(),
+            Some(r"C:\Program Files (x86)\Steam")
+        );
+        assert_eq!(
+            folders.get("1").unwrap().get("path").unwrap().as_str(),
+            Some(r"D:\SteamLibrary")
+        );
+        assert_eq!(
+            folders
+                .get("0")
+                .unwrap()
+                .get("apps")
+                .unwrap()
+                .get("620")
+                .unwrap()
+                .as_str(),
+            Some("123")
+        );
     }
 
     #[test]
     fn malformed_vdf_does_not_panic() {
-        for text in ["", "{", "}", "\"a\"", "\"a\" {", "\"unterminated", "\"a\" \"b\" } } \"c\""] {
+        for text in [
+            "",
+            "{",
+            "}",
+            "\"a\"",
+            "\"a\" {",
+            "\"unterminated",
+            "\"a\" \"b\" } } \"c\"",
+        ] {
             let _ = Vdf::parse(text);
         }
     }
@@ -602,7 +723,12 @@ mod tests {
 
     #[test]
     fn steam_candidate_fills_fields_from_app_id() {
-        let mut c = Candidate::new("Portal 2".into(), steam_launch_command(620), STEAM_PLATFORM, PathBuf::new());
+        let mut c = Candidate::new(
+            "Portal 2".into(),
+            steam_launch_command(620),
+            STEAM_PLATFORM,
+            PathBuf::new(),
+        );
         c.steam_app_id = Some(620);
         c.playtime_minutes = Some(90);
         let game = c.to_listing(true);
@@ -610,17 +736,30 @@ mod tests {
         assert_eq!(game.launch_command(), Some("steam://rungameid/620"));
         assert_eq!(game.playtime_minutes(), Some(90));
         assert_eq!(game.platforms, vec!["Steam"]);
-        assert!(game.metadata.iter().any(|m| matches!(m, GameMetadata::WebsiteLink(_, l) if l.url == steam_store_url(620))));
-        assert_eq!(c.to_listing(false).playtime_minutes(), None, "playtime is opt-in");
+        assert!(game.metadata.iter().any(
+            |m| matches!(m, GameMetadata::WebsiteLink(_, l) if l.url == steam_store_url(620))
+        ));
+        assert_eq!(
+            c.to_listing(false).playtime_minutes(),
+            None,
+            "playtime is opt-in"
+        );
     }
 
     #[test]
     fn cleans_titles() {
         assert_eq!(clean_title("Hollow_Knight"), "Hollow Knight");
-        assert_eq!(clean_title("Super Mario Sunshine (USA)"), "Super Mario Sunshine");
+        assert_eq!(
+            clean_title("Super Mario Sunshine (USA)"),
+            "Super Mario Sunshine"
+        );
         assert_eq!(clean_title("Celeste [GOG] v1.4.0.0"), "Celeste");
         assert_eq!(clean_title("Outer.Wilds"), "Outer Wilds");
-        assert_eq!(clean_title("Portal 2"), "Portal 2", "a number that's part of the title stays");
+        assert_eq!(
+            clean_title("Portal 2"),
+            "Portal 2",
+            "a number that's part of the title stays"
+        );
         assert_eq!(clean_title("(odd)"), "(odd)");
     }
 
@@ -631,13 +770,33 @@ mod tests {
         owned.metadata.push(GameMetadata::SteamAppId(Some(1), 620));
         games.insert(1, owned);
         games.insert(2, GameListing::from_title("Celeste".into()));
-        let mut steam = Candidate::new("Portal 2 (renamed)".into(), String::new(), STEAM_PLATFORM, PathBuf::new());
+        let mut steam = Candidate::new(
+            "Portal 2 (renamed)".into(),
+            String::new(),
+            STEAM_PLATFORM,
+            PathBuf::new(),
+        );
         steam.steam_app_id = Some(620);
         let mut list = vec![
             steam,
-            Candidate::new("celeste".into(), String::new(), LOCAL_PLATFORM, PathBuf::new()),
-            Candidate::new("Hades".into(), String::new(), LOCAL_PLATFORM, PathBuf::new()),
-            Candidate::new("HADES".into(), String::new(), LOCAL_PLATFORM, PathBuf::new()),
+            Candidate::new(
+                "celeste".into(),
+                String::new(),
+                LOCAL_PLATFORM,
+                PathBuf::new(),
+            ),
+            Candidate::new(
+                "Hades".into(),
+                String::new(),
+                LOCAL_PLATFORM,
+                PathBuf::new(),
+            ),
+            Candidate::new(
+                "HADES".into(),
+                String::new(),
+                LOCAL_PLATFORM,
+                PathBuf::new(),
+            ),
         ];
         mark_duplicates(&mut list, &games);
         let selected: Vec<bool> = list.iter().map(|c| c.selected).collect();
@@ -652,7 +811,13 @@ mod tests {
     fn scans_this_pcs_steam() {
         let root = find_steam().expect("no Steam install found");
         for c in scan_steam(&root).unwrap() {
-            println!("{:>8?}  {:<40} {:?} min  {}", c.steam_app_id, c.title, c.playtime_minutes, c.source_path.display());
+            println!(
+                "{:>8?}  {:<40} {:?} min  {}",
+                c.steam_app_id,
+                c.title,
+                c.playtime_minutes,
+                c.source_path.display()
+            );
         }
     }
 
@@ -670,7 +835,10 @@ mod tests {
         let games = scan_folder(dir.path(), FolderMode::Subfolders, "", LOCAL_PLATFORM).unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].title, "Hollow Knight");
-        assert!(games[0].launch_command.ends_with("hollow_knight.exe"), "the exe named like the folder wins");
+        assert!(
+            games[0].launch_command.ends_with("hollow_knight.exe"),
+            "the exe named like the folder wins"
+        );
 
         let roms = scan_folder(dir.path(), FolderMode::Files, ".ISO, rvz", "Dolphin").unwrap();
         assert_eq!(roms.len(), 1);

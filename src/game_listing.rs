@@ -52,7 +52,9 @@ impl GameMetadata {
     pub fn decode(t: &str, v: &str, id: MetaId) -> Self {
         let id = Some(id);
         let decoded = match t {
-            WEBSITE => serde_json::from_str(v).ok().map(|l| GameMetadata::WebsiteLink(id, l)),
+            WEBSITE => serde_json::from_str(v)
+                .ok()
+                .map(|l| GameMetadata::WebsiteLink(id, l)),
             TIME_PLAYED => v.parse().ok().map(|m| GameMetadata::TimePlayed(id, m)),
             PERSONAL_RATING => v.parse().ok().map(|r| GameMetadata::PersonalRating(id, r)),
             LAUNCH_COMMAND => Some(GameMetadata::LaunchCommand(id, v.to_owned())),
@@ -159,7 +161,10 @@ impl GameListing {
     /// Sets (or with `None`, clears) the play status. A new status is dated
     /// `today`; setting the status the game already has keeps its date.
     pub fn set_status(&mut self, status: Option<PlayStatus>, today: Date) {
-        let existing = self.metadata.iter().position(|m| matches!(m, GameMetadata::Status(..)));
+        let existing = self
+            .metadata
+            .iter()
+            .position(|m| matches!(m, GameMetadata::Status(..)));
         match (status, existing) {
             (None, Some(i)) => {
                 self.metadata.remove(i);
@@ -169,18 +174,29 @@ impl GameListing {
                 if let GameMetadata::Status(_, entry) = &mut self.metadata[i]
                     && entry.status != status
                 {
-                    *entry = StatusEntry { status, since: Some(today) };
+                    *entry = StatusEntry {
+                        status,
+                        since: Some(today),
+                    };
                 }
             }
             (Some(status), None) => {
-                self.metadata.push(GameMetadata::Status(None, StatusEntry { status, since: Some(today) }));
+                self.metadata.push(GameMetadata::Status(
+                    None,
+                    StatusEntry {
+                        status,
+                        since: Some(today),
+                    },
+                ));
             }
         }
     }
 
     /// True if the game is hidden from the library list.
     pub fn is_hidden(&self) -> bool {
-        self.metadata.iter().any(|m| matches!(m, GameMetadata::Hidden(_)))
+        self.metadata
+            .iter()
+            .any(|m| matches!(m, GameMetadata::Hidden(_)))
     }
 
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -190,7 +206,8 @@ impl GameListing {
         if hidden {
             self.metadata.push(GameMetadata::Hidden(None));
         } else {
-            self.metadata.retain(|m| !matches!(m, GameMetadata::Hidden(_)));
+            self.metadata
+                .retain(|m| !matches!(m, GameMetadata::Hidden(_)));
         }
     }
 
@@ -212,7 +229,9 @@ impl GameListing {
     /// True if the game is on this platform (ignoring case and surrounding spaces).
     pub fn has_platform(&self, name: &str) -> bool {
         let name = name.trim().to_lowercase();
-        self.platforms.iter().any(|p| p.trim().to_lowercase() == name)
+        self.platforms
+            .iter()
+            .any(|p| p.trim().to_lowercase() == name)
     }
 
     /// Cleans up user input before saving: trims text, drops empty tags,
@@ -262,7 +281,9 @@ impl GameListing {
             }
             GameMetadata::Status(..) => !std::mem::replace(&mut seen_status, true),
             GameMetadata::Hidden(_) => !std::mem::replace(&mut seen_hidden, true),
-            GameMetadata::TimePlayed(..) | GameMetadata::SteamAppId(..) | GameMetadata::Unknown(..) => true,
+            GameMetadata::TimePlayed(..)
+            | GameMetadata::SteamAppId(..)
+            | GameMetadata::Unknown(..) => true,
         });
     }
 }
@@ -319,7 +340,10 @@ mod tests {
         game.set_hidden(false);
         assert!(!game.is_hidden());
         assert!(game.metadata.is_empty());
-        assert!(matches!(GameMetadata::decode(HIDDEN, "false", 1), GameMetadata::Unknown(..)));
+        assert!(matches!(
+            GameMetadata::decode(HIDDEN, "false", 1),
+            GameMetadata::Unknown(..)
+        ));
     }
 
     #[test]
@@ -329,11 +353,20 @@ mod tests {
             GameMetadata::LaunchCommand(Some(2), "steam://rungameid/620".into()),
             GameMetadata::PersonalRating(Some(3), 8),
             GameMetadata::TimePlayed(Some(4), 125),
-            GameMetadata::WebsiteLink(Some(5), WebLink { name: "Wiki".into(), url: "https://x".into() }),
+            GameMetadata::WebsiteLink(
+                Some(5),
+                WebLink {
+                    name: "Wiki".into(),
+                    url: "https://x".into(),
+                },
+            ),
             GameMetadata::Unknown(Some(6), "OTHER".into(), "kept".into()),
             GameMetadata::Status(
                 Some(7),
-                StatusEntry { status: PlayStatus::Paused, since: Some(jiff::civil::date(2026, 12, 12)) },
+                StatusEntry {
+                    status: PlayStatus::Paused,
+                    since: Some(jiff::civil::date(2026, 12, 12)),
+                },
             ),
             GameMetadata::SteamAppId(Some(8), 620),
             GameMetadata::Hidden(Some(9)),
@@ -353,8 +386,20 @@ mod tests {
             GameMetadata::Tag(None, "   ".into()),
             GameMetadata::LaunchCommand(None, "  ".into()),
             GameMetadata::PersonalRating(None, 99),
-            GameMetadata::WebsiteLink(None, WebLink { name: "".into(), url: " https://a ".into() }),
-            GameMetadata::WebsiteLink(None, WebLink { name: "Empty".into(), url: "".into() }),
+            GameMetadata::WebsiteLink(
+                None,
+                WebLink {
+                    name: "".into(),
+                    url: " https://a ".into(),
+                },
+            ),
+            GameMetadata::WebsiteLink(
+                None,
+                WebLink {
+                    name: "Empty".into(),
+                    url: "".into(),
+                },
+            ),
         ];
         game.platforms = vec![" Steam ".into(), "".into(), "steam".into(), "Switch".into()];
         game.tidy();
@@ -365,7 +410,13 @@ mod tests {
             vec![
                 GameMetadata::Tag(None, "Puzzle".into()),
                 GameMetadata::PersonalRating(None, MAX_RATING),
-                GameMetadata::WebsiteLink(None, WebLink { name: "https://a".into(), url: "https://a".into() }),
+                GameMetadata::WebsiteLink(
+                    None,
+                    WebLink {
+                        name: "https://a".into(),
+                        url: "https://a".into()
+                    }
+                ),
             ]
         );
     }
@@ -378,7 +429,10 @@ mod tests {
         game.set_status(Some(PlayStatus::Playing), date(2026, 12, 5));
         assert_eq!(
             game.status(),
-            Some(StatusEntry { status: PlayStatus::Playing, since: Some(date(2026, 12, 1)) }),
+            Some(StatusEntry {
+                status: PlayStatus::Playing,
+                since: Some(date(2026, 12, 1))
+            }),
             "setting the same status keeps its date"
         );
 
@@ -389,11 +443,20 @@ mod tests {
             game.metadata,
             vec![GameMetadata::Status(
                 Some(9),
-                StatusEntry { status: PlayStatus::Completed, since: Some(date(2026, 12, 12)) }
+                StatusEntry {
+                    status: PlayStatus::Completed,
+                    since: Some(date(2026, 12, 12))
+                }
             )]
         );
 
-        game.metadata.push(GameMetadata::Status(None, StatusEntry { status: PlayStatus::Paused, since: None }));
+        game.metadata.push(GameMetadata::Status(
+            None,
+            StatusEntry {
+                status: PlayStatus::Paused,
+                since: None,
+            },
+        ));
         game.tidy();
         assert_eq!(game.status().map(|s| s.status), Some(PlayStatus::Completed));
         assert_eq!(game.metadata.len(), 1, "tidy keeps only the first status");

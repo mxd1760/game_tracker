@@ -59,7 +59,10 @@ fn has_url_scheme(s: &str) -> bool {
 /// Starts `command` without waiting for it to finish.
 pub fn launch(command: &str) -> io::Result<()> {
     match classify(command, Path::exists) {
-        None => Err(io::Error::new(io::ErrorKind::InvalidInput, "no launch command set")),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no launch command set",
+        )),
         Some(LaunchTarget::Open(target)) => open::that_detached(target),
         Some(LaunchTarget::Program(path)) => {
             let mut cmd = Command::new(path);
@@ -110,7 +113,9 @@ mod tests {
         );
         assert_eq!(
             classify_with("com.epicgames.launcher://apps/x?action=launch", &[]),
-            Some(LaunchTarget::Open("com.epicgames.launcher://apps/x?action=launch"))
+            Some(LaunchTarget::Open(
+                "com.epicgames.launcher://apps/x?action=launch"
+            ))
         );
     }
 
@@ -122,8 +127,13 @@ mod tests {
             Some(LaunchTarget::Program(Path::new(exe)))
         );
         assert_eq!(
-            classify_with(r"C:\Games\My Game\GAME.EXE", &[r"C:\Games\My Game\GAME.EXE"]),
-            Some(LaunchTarget::Program(Path::new(r"C:\Games\My Game\GAME.EXE")))
+            classify_with(
+                r"C:\Games\My Game\GAME.EXE",
+                &[r"C:\Games\My Game\GAME.EXE"]
+            ),
+            Some(LaunchTarget::Program(Path::new(
+                r"C:\Games\My Game\GAME.EXE"
+            )))
         );
     }
 
@@ -138,7 +148,10 @@ mod tests {
     #[test]
     fn everything_else_goes_to_the_shell() {
         let cmd = r#""C:\Games\game.exe" -windowed"#;
-        assert_eq!(classify_with(cmd, &[r"C:\Games\game.exe"]), Some(LaunchTarget::Shell(cmd)));
+        assert_eq!(
+            classify_with(cmd, &[r"C:\Games\game.exe"]),
+            Some(LaunchTarget::Shell(cmd))
+        );
         // A drive letter is not a URL scheme.
         assert_eq!(
             classify_with("C://missing.exe", &[]),

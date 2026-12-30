@@ -11,21 +11,22 @@ fn test_database_operations() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let repo = GTRepository::init_repo(db).unwrap();
-    
+
     // Create a game
     let mut game = GameListing::from_title("Test Game".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "test".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "test".to_string()));
     game.metadata.push(GameMetadata::TimePlayed(None, 100));
-    
+
     // Save the game
     let id = repo.save_game(&mut game, None).unwrap();
-    
+
     // Retrieve all games
     let games = repo.get_all_games().unwrap();
-    
+
     // Verify we have exactly one game
     assert_eq!(games.len(), 1);
-    
+
     // Verify the game data
     let retrieved_game = &games[&id];
     assert_eq!(retrieved_game.title, "Test Game");
@@ -37,28 +38,32 @@ fn test_multiple_games() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let repo = GTRepository::init_repo(db).unwrap();
-    
+
     // Create multiple games
     let mut game1 = GameListing::from_title("Game 1".to_string());
-    game1.metadata.push(GameMetadata::Tag(None, "tag1".to_string()));
-    
+    game1
+        .metadata
+        .push(GameMetadata::Tag(None, "tag1".to_string()));
+
     let mut game2 = GameListing::from_title("Game 2".to_string());
-    game2.metadata.push(GameMetadata::Tag(None, "tag2".to_string()));
-    
+    game2
+        .metadata
+        .push(GameMetadata::Tag(None, "tag2".to_string()));
+
     // Save both games
     let id1 = repo.save_game(&mut game1, None).unwrap();
     let id2 = repo.save_game(&mut game2, None).unwrap();
-    
+
     // Retrieve all games
     let games = repo.get_all_games().unwrap();
-    
+
     // Verify we have exactly two games
     assert_eq!(games.len(), 2);
-    
+
     // Verify game data
     let retrieved_game1 = &games[&id1];
     let retrieved_game2 = &games[&id2];
-    
+
     assert_eq!(retrieved_game1.title, "Game 1");
     assert_eq!(retrieved_game2.title, "Game 2");
 }
@@ -68,29 +73,32 @@ fn test_game_update() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let repo = GTRepository::init_repo(db).unwrap();
-    
+
     // Create a game
     let mut game = GameListing::from_title("Original Game".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "original".to_string()));
-    
+    game.metadata
+        .push(GameMetadata::Tag(None, "original".to_string()));
+
     // Save the game
     let id = repo.save_game(&mut game, None).unwrap();
-    
+
     // Modify the game
     let mut updated_game = game;
     updated_game.title = "Updated Game".to_string();
-    updated_game.metadata.push(GameMetadata::TimePlayed(None, 200));
-    
+    updated_game
+        .metadata
+        .push(GameMetadata::TimePlayed(None, 200));
+
     // Update the game with same ID
     let updated_id = repo.save_game(&mut updated_game, Some(id)).unwrap();
-    
+
     // Verify it's the same ID (update)
     assert_eq!(updated_id, id);
-    
+
     // Retrieve and verify the update
     let games = repo.get_all_games().unwrap();
     let retrieved_game = &games[&id];
-    
+
     assert_eq!(retrieved_game.title, "Updated Game");
     assert_eq!(retrieved_game.metadata.len(), 2);
 }
@@ -100,18 +108,19 @@ fn test_game_deletion() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let repo = GTRepository::init_repo(db).unwrap();
-    
+
     // Create a game
     let mut game = GameListing::from_title("Test Game".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "test".to_string()));
-    
+    game.metadata
+        .push(GameMetadata::Tag(None, "test".to_string()));
+
     // Save the game
     let id = repo.save_game(&mut game, None).unwrap();
-    
+
     // Delete the game
     let result = repo.remove_game(id);
     assert!(result.is_ok());
-    
+
     // Verify the game is gone
     let games = repo.get_all_games().unwrap();
     assert_eq!(games.len(), 0);
@@ -122,20 +131,26 @@ fn test_database_initialization() {
     // Create an in-memory database for testing
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let repo = GTRepository::init_repo(db).unwrap();
-    
+
     // Verify that tables are created correctly
-    let games_table_exists = repo.conn.query_row(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='games'",
-        [],
-        |_| Ok(())
-    ).is_ok();
-    
-    let metadata_table_exists = repo.conn.query_row(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='metadata'",
-        [],
-        |_| Ok(())
-    ).is_ok();
-    
+    let games_table_exists = repo
+        .conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='games'",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
+
+    let metadata_table_exists = repo
+        .conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='metadata'",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
+
     assert!(games_table_exists);
     assert!(metadata_table_exists);
 }
@@ -153,7 +168,9 @@ fn is_constraint_violation(err: &rusqlite::Error) -> bool {
 /// (`get_all_games` returns a HashMap, which would hide duplicate ids.)
 fn count_games_with_id(repo: &GTRepository, id: GameId) -> i64 {
     repo.conn
-        .query_row("SELECT COUNT(*) FROM games WHERE id = ?1", [id], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM games WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
         .unwrap()
 }
 
@@ -200,7 +217,8 @@ fn delete_missing_game() {
 
     // Save one game (with metadata) that must survive the delete
     let mut game = GameListing::from_title("Keep Me".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "keep".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "keep".to_string()));
     let id = repo.save_game(&mut game, None).unwrap();
 
     // Deleting an id that was never saved is a no-op, not an error
@@ -227,7 +245,8 @@ fn update_missing_game() {
     assert_eq!(count_games_with_id(&repo, missing_id), 0);
 
     let mut game = GameListing::from_title("Brand New".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "new".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "new".to_string()));
     let saved_id = repo.save_game(&mut game, Some(missing_id)).unwrap();
 
     // ...creates it under that exact id (save_game is an upsert)
@@ -293,7 +312,11 @@ fn delete_cascades_metadata() {
     // because get_all_games never shows metadata for a missing game)
     let orphans: i64 = repo
         .conn
-        .query_row("SELECT COUNT(*) FROM metadata WHERE game_id = ?1", [id], |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM metadata WHERE game_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(orphans, 0);
 }
@@ -306,13 +329,18 @@ fn metadata_round_trip() {
 
     // One item of every metadata variant
     let mut game = GameListing::from_title("Everything".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "rpg".to_string()));
-    game.metadata.push(GameMetadata::LaunchCommand(None, "run --fast".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "rpg".to_string()));
+    game.metadata
+        .push(GameMetadata::LaunchCommand(None, "run --fast".to_string()));
     game.metadata.push(GameMetadata::PersonalRating(None, 9));
     game.metadata.push(GameMetadata::TimePlayed(None, u64::MAX));
     game.metadata.push(GameMetadata::WebsiteLink(
         None,
-        WebLink { name: "Home".to_string(), url: "https://example.com/?a=\"b\"".to_string() },
+        WebLink {
+            name: "Home".to_string(),
+            url: "https://example.com/?a=\"b\"".to_string(),
+        },
     ));
     let id = repo.save_game(&mut game, None).unwrap();
 
@@ -323,7 +351,10 @@ fn metadata_round_trip() {
     assert_eq!(loaded.title, game.title);
     assert_eq!(loaded.metadata.len(), game.metadata.len());
     for item in &game.metadata {
-        assert!(loaded.metadata.contains(item), "missing after reload: {item:?}");
+        assert!(
+            loaded.metadata.contains(item),
+            "missing after reload: {item:?}"
+        );
     }
 }
 
@@ -335,11 +366,15 @@ fn remove_metadata_only_affects_owner() {
 
     // Two games with one tag each
     let mut game_a = GameListing::from_title("A".to_string());
-    game_a.metadata.push(GameMetadata::Tag(None, "a".to_string()));
+    game_a
+        .metadata
+        .push(GameMetadata::Tag(None, "a".to_string()));
     let id_a = repo.save_game(&mut game_a, None).unwrap();
 
     let mut game_b = GameListing::from_title("B".to_string());
-    game_b.metadata.push(GameMetadata::Tag(None, "b".to_string()));
+    game_b
+        .metadata
+        .push(GameMetadata::Tag(None, "b".to_string()));
     let id_b = repo.save_game(&mut game_b, None).unwrap();
 
     let tag_a: MetaId = match game_a.metadata[0] {
@@ -367,8 +402,10 @@ fn new_repo() -> GTRepository {
 fn save_game_deletes_metadata_removed_from_the_listing() {
     let repo = new_repo();
     let mut game = GameListing::from_title("Edited".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "keep".to_string()));
-    game.metadata.push(GameMetadata::Tag(None, "drop".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "keep".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "drop".to_string()));
     let id = repo.save_game(&mut game, None).unwrap();
 
     game.metadata.remove(1);
@@ -394,14 +431,21 @@ fn metadata_loads_in_insertion_order() {
 #[test]
 fn unreadable_rows_load_and_survive_a_save() {
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("Old".to_string()), None).unwrap();
-    repo.save_metadata(id, None, "TIME_PLAYED", "not a number").unwrap();
+    let id = repo
+        .save_game(&mut GameListing::from_title("Old".to_string()), None)
+        .unwrap();
+    repo.save_metadata(id, None, "TIME_PLAYED", "not a number")
+        .unwrap();
     repo.save_metadata(id, None, "SOMETHING_NEW", "{}").unwrap();
 
     let mut games = repo.get_all_games().unwrap();
     let game = games.get_mut(&id).unwrap();
-    assert!(matches!(&game.metadata[0], GameMetadata::Unknown(Some(_), t, v) if t == "TIME_PLAYED" && v == "not a number"));
-    assert!(matches!(&game.metadata[1], GameMetadata::Unknown(Some(_), t, v) if t == "SOMETHING_NEW" && v == "{}"));
+    assert!(
+        matches!(&game.metadata[0], GameMetadata::Unknown(Some(_), t, v) if t == "TIME_PLAYED" && v == "not a number")
+    );
+    assert!(
+        matches!(&game.metadata[1], GameMetadata::Unknown(Some(_), t, v) if t == "SOMETHING_NEW" && v == "{}")
+    );
 
     // Saving the game again writes them back unchanged.
     repo.save_game(game, Some(id)).unwrap();
@@ -412,7 +456,8 @@ fn unreadable_rows_load_and_survive_a_save() {
 fn failed_save_changes_nothing() {
     let repo = new_repo();
     let mut game = GameListing::from_title("Atomic".to_string());
-    game.metadata.push(GameMetadata::Tag(None, "original".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "original".to_string()));
     let id = repo.save_game(&mut game, None).unwrap();
     let before = repo.get_all_games().unwrap();
 
@@ -426,11 +471,17 @@ fn failed_save_changes_nothing() {
     let mut edited = game.clone();
     edited.title = "Changed".to_string();
     edited.metadata.clear();
-    edited.metadata.push(GameMetadata::Tag(None, "bad".to_string()));
+    edited
+        .metadata
+        .push(GameMetadata::Tag(None, "bad".to_string()));
     assert!(repo.save_game(&mut edited, Some(id)).is_err());
 
     assert_eq!(repo.get_all_games().unwrap(), before);
-    assert_eq!(edited.metadata[0].id(), None, "ids are only assigned on success");
+    assert_eq!(
+        edited.metadata[0].id(),
+        None,
+        "ids are only assigned on success"
+    );
 }
 
 #[test]
@@ -496,7 +547,8 @@ fn newer_schema_is_refused_without_changes() {
     let path = dir.path().join("games.db");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 999;").unwrap();
+        conn.execute_batch("CREATE TABLE future (x); PRAGMA user_version = 999;")
+            .unwrap();
     }
     let err = GTRepository::open(&path).err().unwrap();
     assert!(matches!(err, RepoError::NewerSchema { found: 999, .. }));
@@ -530,24 +582,36 @@ use crate::sessions::{Session, SessionSource, Timer};
 use jiff::{Timestamp, civil::date};
 
 fn session(game_id: GameId, minutes: u32) -> Session {
-    Session { minutes, ..Session::new(game_id, date(2026, 12, 1)) }
+    Session {
+        minutes,
+        ..Session::new(game_id, date(2026, 12, 1))
+    }
 }
 
 #[test]
 fn sessions_round_trip() {
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("Hades".to_string()), None).unwrap();
+    let id = repo
+        .save_game(&mut GameListing::from_title("Hades".to_string()), None)
+        .unwrap();
     let mut first = session(id, 45);
     first.enjoyment = Some(4);
     first.note = "beat Meg".to_string();
     first.source = SessionSource::Timer;
-    let mut second = Session { played_on: date(2026, 12, 2), ..session(id, 30) };
+    let mut second = Session {
+        played_on: date(2026, 12, 2),
+        ..session(id, 30)
+    };
     repo.log_session(&mut first, None, false).unwrap();
     repo.log_session(&mut second, None, false).unwrap();
     assert!(first.id.is_some() && second.id.is_some());
 
     let loaded = repo.get_all_sessions().unwrap();
-    assert_eq!(loaded[&id], vec![second.clone(), first.clone()], "newest first");
+    assert_eq!(
+        loaded[&id],
+        vec![second.clone(), first.clone()],
+        "newest first"
+    );
 
     // Editing updates in place.
     second.minutes = 90;
@@ -561,15 +625,30 @@ fn sessions_round_trip() {
 #[test]
 fn database_rejects_invalid_sessions() {
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("G".to_string()), None).unwrap();
-    assert!(repo.log_session(&mut session(id, 0), None, false).is_err(), "zero minutes");
+    let id = repo
+        .save_game(&mut GameListing::from_title("G".to_string()), None)
+        .unwrap();
+    assert!(
+        repo.log_session(&mut session(id, 0), None, false).is_err(),
+        "zero minutes"
+    );
     let mut bad = session(id, 10);
     bad.enjoyment = Some(9);
-    assert!(repo.log_session(&mut bad, None, false).is_err(), "enjoyment out of range");
-    assert!(repo.log_session(&mut session(id + 100, 10), None, false).is_err(), "unknown game");
+    assert!(
+        repo.log_session(&mut bad, None, false).is_err(),
+        "enjoyment out of range"
+    );
+    assert!(
+        repo.log_session(&mut session(id + 100, 10), None, false)
+            .is_err(),
+        "unknown game"
+    );
     let mut missing = session(id, 10);
     missing.id = Some(12345);
-    assert!(repo.log_session(&mut missing, None, false).is_err(), "editing a deleted session");
+    assert!(
+        repo.log_session(&mut missing, None, false).is_err(),
+        "editing a deleted session"
+    );
     assert!(repo.get_all_sessions().unwrap().is_empty());
 }
 
@@ -578,12 +657,19 @@ fn logging_saves_the_gap_answer_and_stops_the_timer_together() {
     let repo = new_repo();
     let mut game = GameListing::from_title("Celeste".to_string());
     let id = repo.save_game(&mut game, None).unwrap();
-    repo.start_timer(id, &Timer::new(Timestamp::from_second(1_000).unwrap(), None)).unwrap();
+    repo.start_timer(
+        id,
+        &Timer::new(Timestamp::from_second(1_000).unwrap(), None),
+    )
+    .unwrap();
 
     game.metadata.push(GameMetadata::PersonalRating(None, 9));
     let mut s = session(id, 20);
     repo.log_session(&mut s, Some(&mut game), true).unwrap();
-    assert!(game.metadata[0].id().is_some(), "new metadata ids are written back");
+    assert!(
+        game.metadata[0].id().is_some(),
+        "new metadata ids are written back"
+    );
 
     assert_eq!(repo.get_all_games().unwrap()[&id].rating(), Some(9));
     assert!(repo.get_timers().unwrap().is_empty());
@@ -605,7 +691,8 @@ fn failed_log_changes_nothing() {
              BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
         )
         .unwrap();
-    game.metadata.push(GameMetadata::Tag(None, "bad".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "bad".to_string()));
     let mut s = session(id, 20);
     assert!(repo.log_session(&mut s, Some(&mut game), true).is_err());
 
@@ -618,11 +705,18 @@ fn failed_log_changes_nothing() {
 #[test]
 fn deleting_a_game_removes_its_sessions_and_timer() {
     let repo = new_repo();
-    let keep = repo.save_game(&mut GameListing::from_title("Keep".to_string()), None).unwrap();
-    let gone = repo.save_game(&mut GameListing::from_title("Gone".to_string()), None).unwrap();
-    repo.log_session(&mut session(keep, 10), None, false).unwrap();
-    repo.log_session(&mut session(gone, 10), None, false).unwrap();
-    repo.start_timer(gone, &Timer::new(Timestamp::now(), Some(30))).unwrap();
+    let keep = repo
+        .save_game(&mut GameListing::from_title("Keep".to_string()), None)
+        .unwrap();
+    let gone = repo
+        .save_game(&mut GameListing::from_title("Gone".to_string()), None)
+        .unwrap();
+    repo.log_session(&mut session(keep, 10), None, false)
+        .unwrap();
+    repo.log_session(&mut session(gone, 10), None, false)
+        .unwrap();
+    repo.start_timer(gone, &Timer::new(Timestamp::now(), Some(30)))
+        .unwrap();
 
     repo.remove_game(gone).unwrap();
     let sessions = repo.get_all_sessions().unwrap();
@@ -633,25 +727,39 @@ fn deleting_a_game_removes_its_sessions_and_timer() {
 #[test]
 fn timers_and_settings_persist() {
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("G".to_string()), None).unwrap();
+    let id = repo
+        .save_game(&mut GameListing::from_title("G".to_string()), None)
+        .unwrap();
     let t1 = Timer::new(Timestamp::from_second(1_000).unwrap(), Some(60));
     let t2 = Timer::new(Timestamp::from_second(2_000).unwrap(), None);
     repo.start_timer(id, &t1).unwrap();
     assert_eq!(repo.get_timers().unwrap()[&id], t1);
     repo.start_timer(id, &t2).unwrap();
-    assert_eq!(repo.get_timers().unwrap()[&id], t2, "restarting replaces the start and alarm");
+    assert_eq!(
+        repo.get_timers().unwrap()[&id],
+        t2,
+        "restarting replaces the start and alarm"
+    );
 
     // A snoozed alarm is saved.
     repo.set_timer_alarm(id, Some(75)).unwrap();
     assert_eq!(repo.get_timers().unwrap()[&id].alarm_minutes, Some(75));
-    assert!(repo.set_timer_alarm(id, Some(0)).is_err(), "an alarm is at least a minute");
+    assert!(
+        repo.set_timer_alarm(id, Some(0)).is_err(),
+        "an alarm is at least a minute"
+    );
     repo.stop_timer(id).unwrap();
     assert!(repo.get_timers().unwrap().is_empty());
 
     assert_eq!(repo.get_setting("session_timer_enabled").unwrap(), None);
     repo.set_setting("session_timer_enabled", "true").unwrap();
     repo.set_setting("session_timer_enabled", "false").unwrap();
-    assert_eq!(repo.get_setting("session_timer_enabled").unwrap().as_deref(), Some("false"));
+    assert_eq!(
+        repo.get_setting("session_timer_enabled")
+            .unwrap()
+            .as_deref(),
+        Some("false")
+    );
 }
 
 #[test]
@@ -676,7 +784,10 @@ fn version_1_database_upgrades_with_backup() {
 
     let repo = GTRepository::open(&path).unwrap();
     assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
-    assert_eq!(repo.get_all_games().unwrap()[&3].playtime_minutes(), Some(600));
+    assert_eq!(
+        repo.get_all_games().unwrap()[&3].playtime_minutes(),
+        Some(600)
+    );
     repo.log_session(&mut session(3, 25), None, false).unwrap();
 
     let backup = rusqlite::Connection::open(backup_path(&path, 1)).unwrap();
@@ -726,18 +837,35 @@ fn platforms_are_created_on_save_and_reused_ignoring_case() {
     let a_id = repo.save_game(&mut a, None).unwrap();
     let mut b = on("Hades", &["steam", "STEAM"]);
     let b_id = repo.save_game(&mut b, None).unwrap();
-    assert_eq!(b.platforms, vec!["Steam"], "existing spelling, no duplicates");
+    assert_eq!(
+        b.platforms,
+        vec!["Steam"],
+        "existing spelling, no duplicates"
+    );
 
-    let names: Vec<String> = repo.get_platforms().unwrap().0.into_iter().map(|p| p.name).collect();
+    let names: Vec<String> = repo
+        .get_platforms()
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
     assert_eq!(names, vec!["Steam", "Switch"]);
     let games = repo.get_all_games().unwrap();
-    assert_eq!(games[&a_id].platforms, vec!["Switch", "Steam"], "order kept");
+    assert_eq!(
+        games[&a_id].platforms,
+        vec!["Switch", "Steam"],
+        "order kept"
+    );
     assert_eq!(games[&b_id], b);
 
     // Removing a platform from a game unlinks it but keeps the platform.
     a.platforms.retain(|p| p != "Switch");
     repo.save_game(&mut a, Some(a_id)).unwrap();
-    assert_eq!(repo.get_all_games().unwrap()[&a_id].platforms, vec!["Steam"]);
+    assert_eq!(
+        repo.get_all_games().unwrap()[&a_id].platforms,
+        vec!["Steam"]
+    );
     assert_eq!(repo.get_platforms().unwrap().0.len(), 2);
 }
 
@@ -746,16 +874,42 @@ fn renaming_and_deleting_platforms() {
     let repo = new_repo();
     let id = repo.save_game(&mut on("Zelda", &["Switch"]), None).unwrap();
     repo.add_platform("Steam").unwrap();
-    assert!(repo.add_platform("steam").is_err(), "names are unique ignoring case");
-
-    let switch = repo.get_platforms().unwrap().find("switch").unwrap().clone();
-    assert!(switch.launchable, "new platforms default to launchable");
-    let renamed = Platform { name: "Switch 2".to_string(), launchable: false, ..switch.clone() };
-    repo.update_platform(&renamed).unwrap();
-    assert_eq!(repo.get_all_games().unwrap()[&id].platforms, vec!["Switch 2"]);
-    assert!(!repo.get_platforms().unwrap().find("Switch 2").unwrap().launchable);
     assert!(
-        repo.update_platform(&Platform { name: "STEAM".to_string(), ..renamed.clone() }).is_err(),
+        repo.add_platform("steam").is_err(),
+        "names are unique ignoring case"
+    );
+
+    let switch = repo
+        .get_platforms()
+        .unwrap()
+        .find("switch")
+        .unwrap()
+        .clone();
+    assert!(switch.launchable, "new platforms default to launchable");
+    let renamed = Platform {
+        name: "Switch 2".to_string(),
+        launchable: false,
+        ..switch.clone()
+    };
+    repo.update_platform(&renamed).unwrap();
+    assert_eq!(
+        repo.get_all_games().unwrap()[&id].platforms,
+        vec!["Switch 2"]
+    );
+    assert!(
+        !repo
+            .get_platforms()
+            .unwrap()
+            .find("Switch 2")
+            .unwrap()
+            .launchable
+    );
+    assert!(
+        repo.update_platform(&Platform {
+            name: "STEAM".to_string(),
+            ..renamed.clone()
+        })
+        .is_err(),
         "can't rename onto another platform"
     );
 
@@ -769,8 +923,10 @@ fn deleting_a_game_unlinks_its_platforms() {
     let repo = new_repo();
     let id = repo.save_game(&mut on("Zelda", &["Switch"]), None).unwrap();
     repo.remove_game(id).unwrap();
-    let links: i64 =
-        repo.conn.query_row("SELECT COUNT(*) FROM game_platforms", [], |r| r.get(0)).unwrap();
+    let links: i64 = repo
+        .conn
+        .query_row("SELECT COUNT(*) FROM game_platforms", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(links, 0);
 }
 
@@ -778,11 +934,14 @@ fn deleting_a_game_unlinks_its_platforms() {
 fn a_tag_can_become_a_platform() {
     let repo = new_repo();
     let mut a = GameListing::from_title("Zelda".to_string());
-    a.metadata.push(GameMetadata::Tag(None, "Switch".to_string()));
-    a.metadata.push(GameMetadata::Tag(None, "adventure".to_string()));
+    a.metadata
+        .push(GameMetadata::Tag(None, "Switch".to_string()));
+    a.metadata
+        .push(GameMetadata::Tag(None, "adventure".to_string()));
     let a_id = repo.save_game(&mut a, None).unwrap();
     let mut b = on("Mario", &["Switch"]);
-    b.metadata.push(GameMetadata::Tag(None, " switch ".to_string()));
+    b.metadata
+        .push(GameMetadata::Tag(None, " switch ".to_string()));
     let b_id = repo.save_game(&mut b, None).unwrap();
     let c_id = repo.save_game(&mut on("Hades", &[]), None).unwrap();
 
@@ -790,7 +949,11 @@ fn a_tag_can_become_a_platform() {
     let games = repo.get_all_games().unwrap();
     assert_eq!(games[&a_id].platforms, vec!["Switch"]);
     assert_eq!(games[&a_id].tags().collect::<Vec<_>>(), vec!["adventure"]);
-    assert_eq!(games[&b_id].platforms, vec!["Switch"], "already on it: not duplicated");
+    assert_eq!(
+        games[&b_id].platforms,
+        vec!["Switch"],
+        "already on it: not duplicated"
+    );
     assert_eq!(games[&b_id].tags().count(), 0);
     assert!(games[&c_id].platforms.is_empty());
 }
@@ -802,7 +965,8 @@ fn version_2_database_upgrades_to_platforms() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         let repo = GTRepository::init_repo(conn).unwrap();
-        repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None)
+            .unwrap();
         // Pretend it was written by the version-2 build.
         repo.conn
             .execute_batch(
@@ -815,7 +979,8 @@ fn version_2_database_upgrades_to_platforms() {
     let repo = GTRepository::open(&path).unwrap();
     assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
     let id = *repo.get_all_games().unwrap().keys().next().unwrap();
-    repo.save_game(&mut on("Celeste", &["Steam"]), Some(id)).unwrap();
+    repo.save_game(&mut on("Celeste", &["Steam"]), Some(id))
+        .unwrap();
     assert_eq!(repo.get_all_games().unwrap()[&id].platforms, vec!["Steam"]);
     assert!(backup_path(&path, 2).exists());
 }
@@ -828,7 +993,9 @@ fn version_3_database_upgrades_to_start_times() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         let repo = GTRepository::init_repo(conn).unwrap();
-        game_id = repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        game_id = repo
+            .save_game(&mut GameListing::from_title("Celeste".to_string()), None)
+            .unwrap();
         // Pretend it was written by the version-3 build, with one session.
         repo.conn
             .execute_batch(
@@ -859,24 +1026,36 @@ fn version_4_database_upgrades_to_timer_alarms() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         let repo = GTRepository::init_repo(conn).unwrap();
-        game_id = repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
+        game_id = repo
+            .save_game(&mut GameListing::from_title("Celeste".to_string()), None)
+            .unwrap();
         // Pretend it was written by the version-4 build, with a running timer.
         repo.conn
             .execute_batch("DROP TABLE achievements; ALTER TABLE timers DROP COLUMN alarm_minutes; PRAGMA user_version = 4;")
             .unwrap();
-        repo.conn.execute("INSERT INTO timers (game_id, started_at) VALUES (?1, 1000)", (game_id,)).unwrap();
+        repo.conn
+            .execute(
+                "INSERT INTO timers (game_id, started_at) VALUES (?1, 1000)",
+                (game_id,),
+            )
+            .unwrap();
     }
     let repo = GTRepository::open(&path).unwrap();
     assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);
     let started = Timestamp::from_second(1_000).unwrap();
-    assert_eq!(repo.get_timers().unwrap()[&game_id], Timer::new(started, None));
+    assert_eq!(
+        repo.get_timers().unwrap()[&game_id],
+        Timer::new(started, None)
+    );
     assert!(backup_path(&path, 4).exists());
 }
 
 #[test]
 fn session_start_times_round_trip() {
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("Hades".to_string()), None).unwrap();
+    let id = repo
+        .save_game(&mut GameListing::from_title("Hades".to_string()), None)
+        .unwrap();
     let mut morning = session(id, 20);
     morning.start_time = Some(jiff::civil::time(9, 5, 0, 0));
     let mut evening = session(id, 20);
@@ -893,7 +1072,10 @@ fn session_start_times_round_trip() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(stored, vec![Some("09:05".to_string()), Some("21:40".to_string()), None]);
+    assert_eq!(
+        stored,
+        vec![Some("09:05".to_string()), Some("21:40".to_string()), None]
+    );
     assert_eq!(
         repo.get_all_sessions().unwrap()[&id],
         vec![evening.clone(), morning.clone(), untimed.clone()],
@@ -918,7 +1100,8 @@ fn failed_save_keeps_new_platforms_out() {
         )
         .unwrap();
     let mut game = on("G", &["Brand new"]);
-    game.metadata.push(GameMetadata::Tag(None, "bad".to_string()));
+    game.metadata
+        .push(GameMetadata::Tag(None, "bad".to_string()));
     assert!(repo.save_game(&mut game, None).is_err());
     assert!(repo.get_platforms().unwrap().0.is_empty());
     assert!(repo.get_all_games().unwrap().is_empty());
@@ -935,14 +1118,23 @@ fn play_status_is_saved_changed_and_cleared() {
     game.set_status(Some(PlayStatus::Playing), date(2026, 12, 1));
     let id = repo.save_game(&mut game, None).unwrap();
     let loaded = &repo.get_all_games().unwrap()[&id];
-    assert_eq!(loaded.status(), Some(StatusEntry { status: PlayStatus::Playing, since: Some(date(2026, 12, 1)) }));
+    assert_eq!(
+        loaded.status(),
+        Some(StatusEntry {
+            status: PlayStatus::Playing,
+            since: Some(date(2026, 12, 1))
+        })
+    );
 
     // Changing it updates the same row rather than adding a second status.
     let mut game = loaded.clone();
     game.set_status(Some(PlayStatus::Completed), date(2026, 12, 12));
     repo.save_game(&mut game, Some(id)).unwrap();
     let loaded = &repo.get_all_games().unwrap()[&id];
-    assert_eq!(loaded.status().map(|s| (s.status, s.since)), Some((PlayStatus::Completed, Some(date(2026, 12, 12)))));
+    assert_eq!(
+        loaded.status().map(|s| (s.status, s.since)),
+        Some((PlayStatus::Completed, Some(date(2026, 12, 12))))
+    );
     assert_eq!(loaded.metadata.len(), 1);
 
     let mut game = loaded.clone();
@@ -958,7 +1150,9 @@ fn personal_achievements_round_trip_and_cascade() {
     use crate::achievements::Achievement;
     use jiff::civil::date;
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("Mario Kart".to_string()), None).unwrap();
+    let id = repo
+        .save_game(&mut GameListing::from_title("Mario Kart".to_string()), None)
+        .unwrap();
     let mut goal = Achievement::personal(id, "  Under 1:50 on Rainbow Road ".to_string());
     goal.category = "Time trial".to_string();
     repo.save_achievement(&mut goal).unwrap();
@@ -968,21 +1162,32 @@ fn personal_achievements_round_trip_and_cascade() {
     repo.save_achievement(&mut goal).unwrap();
     let loaded = &repo.get_all_achievements().unwrap()[&id];
     assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].title, "Under 1:50 on Rainbow Road", "trimmed when saved");
+    assert_eq!(
+        loaded[0].title, "Under 1:50 on Rainbow Road",
+        "trimmed when saved"
+    );
     assert_eq!(loaded[0].unlocked_on, Some(date(2026, 12, 16)));
 
     // A blank title is rejected by the database.
-    assert!(repo.save_achievement(&mut Achievement::personal(id, "  ".to_string())).is_err());
+    assert!(
+        repo.save_achievement(&mut Achievement::personal(id, "  ".to_string()))
+            .is_err()
+    );
 
     repo.remove_game(id).unwrap();
-    assert!(repo.get_all_achievements().unwrap().is_empty(), "deleted with the game");
+    assert!(
+        repo.get_all_achievements().unwrap().is_empty(),
+        "deleted with the game"
+    );
 }
 
 #[test]
 fn steam_sync_adds_updates_and_keeps_unlock_dates() {
     use crate::achievements::{Achievement, AchievementSource, SteamAchievement, steam_rows};
     let repo = new_repo();
-    let id = repo.save_game(&mut GameListing::from_title("Portal".to_string()), None).unwrap();
+    let id = repo
+        .save_game(&mut GameListing::from_title("Portal".to_string()), None)
+        .unwrap();
     let mut personal = Achievement::personal(id, "Speedrun".to_string());
     repo.save_achievement(&mut personal).unwrap();
 
@@ -993,23 +1198,52 @@ fn steam_sync_adds_updates_and_keeps_unlock_dates() {
         unlocked_at,
     };
     let first = [steam("First", None)];
-    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &first))]).unwrap(), (1, 0));
+    assert_eq!(
+        repo.sync_steam_achievements(&[(id, steam_rows(id, &first))])
+            .unwrap(),
+        (1, 0)
+    );
     // Same again: nothing new.
-    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &first))]).unwrap(), (0, 0));
+    assert_eq!(
+        repo.sync_steam_achievements(&[(id, steam_rows(id, &first))])
+            .unwrap(),
+        (0, 0)
+    );
 
     let unlocked = [steam("Renamed", Some(1_700_000_000))];
-    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &unlocked))]).unwrap(), (0, 1));
+    assert_eq!(
+        repo.sync_steam_achievements(&[(id, steam_rows(id, &unlocked))])
+            .unwrap(),
+        (0, 1)
+    );
     let all = &repo.get_all_achievements().unwrap()[&id];
-    assert_eq!(all.len(), 2, "personal goal untouched, Steam row updated in place");
-    let row = all.iter().find(|a| a.source == AchievementSource::Steam).unwrap();
+    assert_eq!(
+        all.len(),
+        2,
+        "personal goal untouched, Steam row updated in place"
+    );
+    let row = all
+        .iter()
+        .find(|a| a.source == AchievementSource::Steam)
+        .unwrap();
     assert_eq!(row.title, "Renamed");
     let day = row.unlocked_on.unwrap();
 
     // A later check with a different time keeps the stored date.
     let later = [steam("Renamed", Some(1_800_000_000))];
-    assert_eq!(repo.sync_steam_achievements(&[(id, steam_rows(id, &later))]).unwrap(), (0, 0));
+    assert_eq!(
+        repo.sync_steam_achievements(&[(id, steam_rows(id, &later))])
+            .unwrap(),
+        (0, 0)
+    );
     let all = &repo.get_all_achievements().unwrap()[&id];
-    assert_eq!(all.iter().find(|a| a.source == AchievementSource::Steam).unwrap().unlocked_on, Some(day));
+    assert_eq!(
+        all.iter()
+            .find(|a| a.source == AchievementSource::Steam)
+            .unwrap()
+            .unlocked_on,
+        Some(day)
+    );
 }
 
 #[test]
@@ -1019,8 +1253,11 @@ fn version_5_database_upgrades_to_achievements() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         let repo = GTRepository::init_repo(conn).unwrap();
-        repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None).unwrap();
-        repo.conn.execute_batch("DROP TABLE achievements; PRAGMA user_version = 5;").unwrap();
+        repo.save_game(&mut GameListing::from_title("Celeste".to_string()), None)
+            .unwrap();
+        repo.conn
+            .execute_batch("DROP TABLE achievements; PRAGMA user_version = 5;")
+            .unwrap();
     }
     let repo = GTRepository::open(&path).unwrap();
     assert_eq!(schema_version(&repo.conn).unwrap(), SCHEMA_VERSION);

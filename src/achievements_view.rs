@@ -77,7 +77,11 @@ pub enum AchievementAction {
     OpenGame(GameId),
 }
 
-pub fn achievements_page(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData) -> Option<AchievementAction> {
+pub fn achievements_page(
+    ui: &mut egui::Ui,
+    page: &mut AchievementsPage,
+    data: &PageData,
+) -> Option<AchievementAction> {
     let mut action = None;
     let all: Vec<&Achievement> = data.achievements.values().flatten().collect();
 
@@ -141,16 +145,43 @@ pub fn achievements_page(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &
 }
 
 fn summary_tiles(ui: &mut egui::Ui, all: &[&Achievement], today: Date) {
-    let this_year = all.iter().filter(|a| a.unlocked_on.is_some_and(|d| d.year() == today.year())).count();
+    let this_year = all
+        .iter()
+        .filter(|a| a.unlocked_on.is_some_and(|d| d.year() == today.year()))
+        .count();
     let total = Progress::of(all.iter().copied());
-    let personal = Progress::of(all.iter().copied().filter(|a| a.source == AchievementSource::Personal));
+    let personal = Progress::of(
+        all.iter()
+            .copied()
+            .filter(|a| a.source == AchievementSource::Personal),
+    );
     let (streak, current) = achievements::weekly_unlock_streak(all.iter().copied(), today);
     ui.horizontal_wrapped(|ui| {
-        tile(ui, &this_year.to_string(), &format!("unlocked in {}", today.year()));
-        tile(ui, &format!("{} / {}", total.unlocked, total.total), "all time");
-        tile(ui, &format!("{} / {}", personal.unlocked, personal.total), "personal goals done");
-        tile(ui, &format!("{streak} wk"), if current { "best weekly streak (ongoing)" } else { "best weekly streak" })
-            .on_hover_text("Most weeks in a row with at least one unlock");
+        tile(
+            ui,
+            &this_year.to_string(),
+            &format!("unlocked in {}", today.year()),
+        );
+        tile(
+            ui,
+            &format!("{} / {}", total.unlocked, total.total),
+            "all time",
+        );
+        tile(
+            ui,
+            &format!("{} / {}", personal.unlocked, personal.total),
+            "personal goals done",
+        );
+        tile(
+            ui,
+            &format!("{streak} wk"),
+            if current {
+                "best weekly streak (ongoing)"
+            } else {
+                "best weekly streak"
+            },
+        )
+        .on_hover_text("Most weeks in a row with at least one unlock");
     });
 }
 
@@ -165,16 +196,27 @@ fn tile(ui: &mut egui::Ui, value: &str, label: &str) -> egui::Response {
 }
 
 /// "Working on": the focused games with progress and their next open goals.
-fn focus_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData) -> Option<AchievementAction> {
+fn focus_section(
+    ui: &mut egui::Ui,
+    page: &mut AchievementsPage,
+    data: &PageData,
+) -> Option<AchievementAction> {
     let mut action = None;
     ui.horizontal(|ui| {
         ui.strong("Working on");
-        ui.weak(format!("(up to {MAX_FOCUS} games you're actively going for)"));
+        ui.weak(format!(
+            "(up to {MAX_FOCUS} games you're actively going for)"
+        ));
         if data.focus.len() < MAX_FOCUS {
-            let mut candidates: Vec<(&GameId, &GameListing)> =
-                data.games.iter().filter(|(id, _)| !data.focus.contains(id)).collect();
+            let mut candidates: Vec<(&GameId, &GameListing)> = data
+                .games
+                .iter()
+                .filter(|(id, _)| !data.focus.contains(id))
+                .collect();
             // Games with achievements first, then by title.
-            candidates.sort_by_key(|(id, g)| (!data.achievements.contains_key(id), g.title.to_lowercase()));
+            candidates.sort_by_key(|(id, g)| {
+                (!data.achievements.contains_key(id), g.title.to_lowercase())
+            });
             let items = candidates.into_iter().map(|(id, game)| {
                 let progress = Progress::of(data.achievements.get(id).into_iter().flatten());
                 let label = if progress.total > 0 {
@@ -184,28 +226,51 @@ fn focus_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData
                 };
                 (*id, game.title.as_str(), label)
             });
-            if let Some(id) = searchable_game_combo(ui, "focus_add", "+ Add a game", &mut page.focus_search, None, items) {
+            if let Some(id) = searchable_game_combo(
+                ui,
+                "focus_add",
+                "+ Add a game",
+                &mut page.focus_search,
+                None,
+                items,
+            ) {
                 action = Some(AchievementAction::Focus(id));
             }
         }
     });
     if data.focus.is_empty() {
-        ui.weak("Pick a few games to keep in view here, with their progress and what's left to do.");
+        ui.weak(
+            "Pick a few games to keep in view here, with their progress and what's left to do.",
+        );
         return action;
     }
     ui.horizontal_wrapped(|ui| {
         for id in data.focus {
-            let Some(game) = data.games.get(id) else { continue };
-            let list = data.achievements.get(id).map(Vec::as_slice).unwrap_or_default();
+            let Some(game) = data.games.get(id) else {
+                continue;
+            };
+            let list = data
+                .achievements
+                .get(id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             ui.group(|ui| {
                 ui.set_width(220.0);
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        if ui.link(egui::RichText::new(&game.title).strong()).on_hover_text("Show its list below").clicked() {
+                        if ui
+                            .link(egui::RichText::new(&game.title).strong())
+                            .on_hover_text("Show its list below")
+                            .clicked()
+                        {
                             page.selected_game = Some(*id);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✖").on_hover_text("Stop focusing on this game").clicked() {
+                            if ui
+                                .small_button("✖")
+                                .on_hover_text("Stop focusing on this game")
+                                .clicked()
+                            {
                                 action = Some(AchievementAction::Unfocus(*id));
                             }
                         });
@@ -221,7 +286,8 @@ fn focus_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData
                         );
                     }
                     // Next up: open personal goals first (they're the ones you set), then Steam.
-                    let mut open: Vec<&Achievement> = list.iter().filter(|a| !a.is_unlocked()).collect();
+                    let mut open: Vec<&Achievement> =
+                        list.iter().filter(|a| !a.is_unlocked()).collect();
                     open.sort_by_key(|a| a.source != AchievementSource::Personal);
                     for a in open.iter().take(3) {
                         if let Some(act) = achievement_row(ui, a, None) {
@@ -259,13 +325,20 @@ fn searchable_game_combo<'a>(
         // Clicking the search box mustn't close the dropdown; picking a game closes it below.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            let edit = ui.add(egui::TextEdit::singleline(query).hint_text("🔍 Search games").desired_width(f32::INFINITY));
+            let edit = ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text("🔍 Search games")
+                    .desired_width(f32::INFINITY),
+            );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if !edit.has_focus() {
                 edit.request_focus();
             }
-            let mut matches: Vec<(u8, GameId, String)> =
-                items.filter_map(|(id, title, label)| library::match_rank(title, query).map(|r| (r, id, label))).collect();
+            let mut matches: Vec<(u8, GameId, String)> = items
+                .filter_map(|(id, title, label)| {
+                    library::match_rank(title, query).map(|r| (r, id, label))
+                })
+                .collect();
             matches.sort_by_key(|(r, ..)| *r); // stable: keeps the given order within a rank
             if enter {
                 picked = matches.first().map(|(_, id, _)| *id);
@@ -289,7 +362,11 @@ fn searchable_game_combo<'a>(
     picked
 }
 
-fn achievement_row(ui: &mut egui::Ui, a: &Achievement, confirm_delete: Option<&mut Option<AchievementId>>) -> Option<AchievementAction> {
+fn achievement_row(
+    ui: &mut egui::Ui,
+    a: &Achievement,
+    confirm_delete: Option<&mut Option<AchievementId>>,
+) -> Option<AchievementAction> {
     let mut action = None;
     let id = a.id?;
     ui.horizontal(|ui| {
@@ -297,7 +374,11 @@ fn achievement_row(ui: &mut egui::Ui, a: &Achievement, confirm_delete: Option<&m
         let personal = a.source == AchievementSource::Personal;
         let check = ui.add_enabled(personal, egui::Checkbox::without_text(&mut done));
         let check = if personal {
-            check.on_hover_text(if a.is_unlocked() { "Mark as not done" } else { "Mark as done" })
+            check.on_hover_text(if a.is_unlocked() {
+                "Mark as not done"
+            } else {
+                "Mark as done"
+            })
         } else {
             check.on_disabled_hover_text("From Steam: use \"Check Steam\" to update")
         };
@@ -323,11 +404,19 @@ fn achievement_row(ui: &mut egui::Ui, a: &Achievement, confirm_delete: Option<&m
             }
             if personal {
                 if *confirm == Some(id) {
-                    if ui.small_button("Delete?").on_hover_text("Click again to delete").clicked() {
+                    if ui
+                        .small_button("Delete?")
+                        .on_hover_text("Click again to delete")
+                        .clicked()
+                    {
                         action = Some(AchievementAction::Delete(id));
                         *confirm = None;
                     }
-                } else if ui.small_button("✖").on_hover_text("Delete this goal").clicked() {
+                } else if ui
+                    .small_button("✖")
+                    .on_hover_text("Delete this goal")
+                    .clicked()
+                {
                     *confirm = Some(id);
                 }
             }
@@ -337,23 +426,42 @@ fn achievement_row(ui: &mut egui::Ui, a: &Achievement, confirm_delete: Option<&m
 }
 
 /// One game's full list and the "new goal" form.
-fn game_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData) -> Option<AchievementAction> {
+fn game_section(
+    ui: &mut egui::Ui,
+    page: &mut AchievementsPage,
+    data: &PageData,
+) -> Option<AchievementAction> {
     let mut action = None;
     ui.separator();
     ui.horizontal(|ui| {
         ui.strong("Game:");
         let mut games: Vec<(&GameId, &GameListing)> = data.games.iter().collect();
         games.sort_by_key(|(id, g)| (!data.achievements.contains_key(id), g.title.to_lowercase()));
-        let selected = page.selected_game.and_then(|id| data.games.get(&id)).map_or("Pick a game", |g| g.title.as_str());
-        let items = games.into_iter().map(|(id, game)| (*id, game.title.as_str(), game.title.clone()));
-        if let Some(id) = searchable_game_combo(ui, "achievement_game", selected, &mut page.game_search, page.selected_game, items) {
+        let selected = page
+            .selected_game
+            .and_then(|id| data.games.get(&id))
+            .map_or("Pick a game", |g| g.title.as_str());
+        let items = games
+            .into_iter()
+            .map(|(id, game)| (*id, game.title.as_str(), game.title.clone()));
+        if let Some(id) = searchable_game_combo(
+            ui,
+            "achievement_game",
+            selected,
+            &mut page.game_search,
+            page.selected_game,
+            items,
+        ) {
             page.selected_game = Some(id);
         }
         if let Some(id) = page.selected_game.filter(|id| data.games.contains_key(id)) {
             if ui.small_button("Show in library").clicked() {
                 action = Some(AchievementAction::OpenGame(id));
             }
-            if !data.focus.contains(&id) && data.focus.len() < MAX_FOCUS && ui.small_button("Add to Working on").clicked() {
+            if !data.focus.contains(&id)
+                && data.focus.len() < MAX_FOCUS
+                && ui.small_button("Add to Working on").clicked()
+            {
                 action = Some(AchievementAction::Focus(id));
             }
         }
@@ -394,7 +502,11 @@ fn game_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData)
         });
     });
 
-    let list = data.achievements.get(&game_id).map(Vec::as_slice).unwrap_or_default();
+    let list = data
+        .achievements
+        .get(&game_id)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let progress = Progress::of(list);
     if progress.total == 0 {
         ui.weak("No achievements yet. Add a goal above, or use Check Steam if it's a Steam game.");
@@ -402,16 +514,25 @@ fn game_section(ui: &mut egui::Ui, page: &mut AchievementsPage, data: &PageData)
     }
     ui.add(
         egui::ProgressBar::new(progress.fraction())
-            .text(format!("{} of {} unlocked", progress.unlocked, progress.total))
+            .text(format!(
+                "{} of {} unlocked",
+                progress.unlocked, progress.total
+            ))
             .desired_width(400.0),
     );
     // Open ones first, personal before Steam; unlocked ones newest first.
-    let mut sorted: Vec<&Achievement> = list.iter().filter(|a| !(page.hide_unlocked && a.is_unlocked())).collect();
+    let mut sorted: Vec<&Achievement> = list
+        .iter()
+        .filter(|a| !(page.hide_unlocked && a.is_unlocked()))
+        .collect();
     sorted.sort_by(|a, b| {
         a.is_unlocked()
             .cmp(&b.is_unlocked())
             .then_with(|| b.unlocked_on.cmp(&a.unlocked_on))
-            .then_with(|| (a.source != AchievementSource::Personal).cmp(&(b.source != AchievementSource::Personal)))
+            .then_with(|| {
+                (a.source != AchievementSource::Personal)
+                    .cmp(&(b.source != AchievementSource::Personal))
+            })
     });
     for a in sorted {
         if let Some(act) = achievement_row(ui, a, Some(&mut page.confirm_delete)) {
@@ -460,21 +581,48 @@ fn radar_chart(ui: &mut egui::Ui, values: &[(String, usize)]) {
             _ if label_pos.y < center.y => egui::Align2::CENTER_BOTTOM,
             _ => egui::Align2::CENTER_TOP,
         };
-        let short: String = if name.chars().count() > 16 { name.chars().take(15).chain(['…']).collect() } else { name.clone() };
-        painter.text(label_pos, align, format!("{short} ({count})"), font.clone(), text_color);
+        let short: String = if name.chars().count() > 16 {
+            name.chars().take(15).chain(['…']).collect()
+        } else {
+            name.clone()
+        };
+        painter.text(
+            label_pos,
+            align,
+            format!("{short} ({count})"),
+            font.clone(),
+            text_color,
+        );
     }
     let accent = ui.visuals().selection.bg_fill;
-    let shape: Vec<_> = values.iter().enumerate().map(|(i, (_, v))| point(i, radius * (*v as f32 / max))).collect();
+    let shape: Vec<_> = values
+        .iter()
+        .enumerate()
+        .map(|(i, (_, v))| point(i, radius * (*v as f32 / max)))
+        .collect();
     // Filled as a fan of triangles from the center: the outline needn't be convex.
     let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 90);
     for i in 0..n {
-        painter.add(egui::Shape::convex_polygon(vec![center, shape[i], shape[(i + 1) % n]], fill, Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(
+            vec![center, shape[i], shape[(i + 1) % n]],
+            fill,
+            Stroke::NONE,
+        ));
     }
-    painter.add(egui::Shape::closed_line(shape.clone(), Stroke::new(2.0, accent)));
+    painter.add(egui::Shape::closed_line(
+        shape.clone(),
+        Stroke::new(2.0, accent),
+    ));
     for p in &shape {
         painter.circle_filled(*p, 3.0, accent);
     }
-    response.on_hover_text(values.iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>().join("\n"));
+    response.on_hover_text(
+        values
+            .iter()
+            .map(|(n, v)| format!("{n}: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
 }
 
 /// Twelve bars, January to December. Months after the current one are faint.
@@ -491,13 +639,36 @@ fn month_bars(ui: &mut egui::Ui, months: &[usize; 12], today: Date) {
         let x = rect.min.x + 4.0 + W * i as f32;
         let bottom = rect.min.y + 14.0 + H;
         let height = H * (*count as f32 / max);
-        let bar = egui::Rect::from_min_max(egui::pos2(x + 3.0, bottom - height), egui::pos2(x + W - 3.0, bottom));
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(x + 3.0, bottom - height),
+            egui::pos2(x + W - 3.0, bottom),
+        );
         let future = i as i8 >= today.month();
-        painter.rect_filled(bar, 2.0, if future { accent.gamma_multiply(0.3) } else { accent });
+        painter.rect_filled(
+            bar,
+            2.0,
+            if future {
+                accent.gamma_multiply(0.3)
+            } else {
+                accent
+            },
+        );
         if *count > 0 {
-            painter.text(egui::pos2(x + W / 2.0, bar.min.y - 1.0), egui::Align2::CENTER_BOTTOM, count.to_string(), font.clone(), text_color);
+            painter.text(
+                egui::pos2(x + W / 2.0, bar.min.y - 1.0),
+                egui::Align2::CENTER_BOTTOM,
+                count.to_string(),
+                font.clone(),
+                text_color,
+            );
         }
         let initial = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"][i];
-        painter.text(egui::pos2(x + W / 2.0, bottom + 3.0), egui::Align2::CENTER_TOP, initial, font.clone(), text_color);
+        painter.text(
+            egui::pos2(x + W / 2.0, bottom + 3.0),
+            egui::Align2::CENTER_TOP,
+            initial,
+            font.clone(),
+            text_color,
+        );
     }
 }

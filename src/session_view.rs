@@ -79,7 +79,11 @@ impl LogForm {
     /// `timing` says: its start follows the clock until the user sets the date
     /// or time.
     pub fn around_now(session: Session, title: String, timing: LogTiming) -> Self {
-        Self { start_follows_now: true, timing: Some(timing), ..Self::new(session, title) }
+        Self {
+            start_follows_now: true,
+            timing: Some(timing),
+            ..Self::new(session, title)
+        }
     }
 
     /// Why the dialog can't be saved yet, if anything. `now` is the local time.
@@ -96,8 +100,11 @@ impl LogForm {
         let mut session = self.session.clone();
         session.tidy();
         if let Some(timed) = self.timed_minutes {
-            session.source =
-                if timed == session.minutes { SessionSource::Timer } else { SessionSource::Manual };
+            session.source = if timed == session.minutes {
+                SessionSource::Timer
+            } else {
+                SessionSource::Manual
+            };
         }
         session
     }
@@ -330,9 +337,9 @@ pub fn log_dialog(
 /// if the user changed it.
 fn start_time_input(ui: &mut egui::Ui, session: &mut Session, now: DateTime) -> bool {
     let Some(time) = session.start_time else {
-        let add = ui
-            .small_button("Add start time")
-            .on_hover_text("Optional: when you started playing, to tell sessions on the same day apart");
+        let add = ui.small_button("Add start time").on_hover_text(
+            "Optional: when you started playing, to tell sessions on the same day apart",
+        );
         if add.clicked() {
             if session.played_on == now.date() {
                 session.set_start_from_end(now);
@@ -347,17 +354,28 @@ fn start_time_input(ui: &mut egui::Ui, session: &mut Session, now: DateTime) -> 
     let mut changed = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let h = ui.add(egui::DragValue::new(&mut hour).range(0..=23).custom_formatter(two_digits));
+            let h = ui.add(
+                egui::DragValue::new(&mut hour)
+                    .range(0..=23)
+                    .custom_formatter(two_digits),
+            );
             ui.label(":");
-            let m =
-                ui.add(egui::DragValue::new(&mut minute).range(0..=59).custom_formatter(two_digits));
+            let m = ui.add(
+                egui::DragValue::new(&mut minute)
+                    .range(0..=59)
+                    .custom_formatter(two_digits),
+            );
             h.changed() || m.changed()
         })
         .inner;
     if changed {
         session.start_time = Time::new(hour, minute, 0, 0).ok().or(session.start_time);
     }
-    if ui.small_button("✖").on_hover_text("Clear: start time unknown").clicked() {
+    if ui
+        .small_button("✖")
+        .on_hover_text("Clear: start time unknown")
+        .clicked()
+    {
         session.start_time = None;
         changed = true;
     }
@@ -424,7 +442,9 @@ fn gap_question(ui: &mut egui::Ui, answer: &mut GapAnswer, platforms: &Platforms
             append_suggestions(ui, text, platforms);
         }
         GapAnswer::Rating(rating) => {
-            ui.label(format!("How would you rate this game overall, out of {MAX_RATING}?"));
+            ui.label(format!(
+                "How would you rate this game overall, out of {MAX_RATING}?"
+            ));
             score_picker(ui, rating, MAX_RATING);
         }
         GapAnswer::Tags(text) => {
@@ -473,7 +493,9 @@ pub fn score_picker(ui: &mut egui::Ui, value: &mut Option<u8>, max: u8) -> egui:
 
 /// Filled/empty dots for an enjoyment score, e.g. "●●●○○".
 pub fn enjoyment_dots(enjoyment: u8) -> String {
-    (1..=MAX_ENJOYMENT).map(|n| if n <= enjoyment { '●' } else { '○' }).collect()
+    (1..=MAX_ENJOYMENT)
+        .map(|n| if n <= enjoyment { '●' } else { '○' })
+        .collect()
 }
 
 pub enum HistoryAction {
@@ -501,9 +523,11 @@ pub fn session_history(
                 );
                 return;
             }
-            egui::Grid::new("sessions").num_columns(6).striped(true).spacing([12.0, 4.0]).show(
-                ui,
-                |ui| {
+            egui::Grid::new("sessions")
+                .num_columns(6)
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
                     for s in sessions {
                         let Some(id) = s.id else { continue };
                         ui.label(format_date(s.played_on))
@@ -517,9 +541,9 @@ pub fn session_history(
                             duration.on_hover_text("Measured with the session timer");
                         }
                         match s.enjoyment {
-                            Some(e) => ui.label(enjoyment_dots(e)).on_hover_text(format!(
-                                "Enjoyment {e} / {MAX_ENJOYMENT}"
-                            )),
+                            Some(e) => ui
+                                .label(enjoyment_dots(e))
+                                .on_hover_text(format!("Enjoyment {e} / {MAX_ENJOYMENT}")),
                             None => ui.weak("—"),
                         };
                         ui.label(&s.note);
@@ -542,8 +566,7 @@ pub fn session_history(
                         });
                         ui.end_row();
                     }
-                },
-            );
+                });
         });
     action
 }

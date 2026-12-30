@@ -75,7 +75,11 @@ pub struct Achievement {
 
 impl Achievement {
     pub fn personal(game_id: GameId, title: String) -> Self {
-        Self { game_id, title, ..Default::default() }
+        Self {
+            game_id,
+            title,
+            ..Default::default()
+        }
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -100,7 +104,11 @@ impl Progress {
     }
 
     pub fn fraction(self) -> f32 {
-        if self.total == 0 { 0.0 } else { self.unlocked as f32 / self.total as f32 }
+        if self.total == 0 {
+            0.0
+        } else {
+            self.unlocked as f32 / self.total as f32
+        }
     }
 }
 
@@ -109,9 +117,16 @@ impl Progress {
 // --------------------------------------------------------------------------
 
 /// Unlocks per month (index 0 = January) in `year`.
-pub fn unlocks_per_month<'a>(all: impl IntoIterator<Item = &'a Achievement>, year: i16) -> [usize; 12] {
+pub fn unlocks_per_month<'a>(
+    all: impl IntoIterator<Item = &'a Achievement>,
+    year: i16,
+) -> [usize; 12] {
     let mut months = [0; 12];
-    for day in all.into_iter().filter_map(|a| a.unlocked_on).filter(|d| d.year() == year) {
+    for day in all
+        .into_iter()
+        .filter_map(|a| a.unlocked_on)
+        .filter(|d| d.year() == year)
+    {
         months[(day.month() - 1) as usize] += 1;
     }
     months
@@ -152,16 +167,29 @@ pub fn radar_values<'a>(
         *counts.entry(key).or_default() += 1;
     }
     let mut values: Vec<(String, usize)> = counts.into_iter().collect();
-    values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    values.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
     values.truncate(max);
     values
 }
 
 /// The longest run of consecutive weeks (Sunday start, like the heatmap) with
 /// at least one unlock, and whether it includes the current week.
-pub fn weekly_unlock_streak<'a>(all: impl IntoIterator<Item = &'a Achievement>, today: Date) -> (usize, bool) {
-    let week_start = |d: Date| d.checked_sub(jiff::Span::new().days(i64::from(d.weekday().to_sunday_zero_offset()))).unwrap_or(d);
-    let mut weeks: Vec<Date> = all.into_iter().filter_map(|a| a.unlocked_on).map(week_start).collect();
+pub fn weekly_unlock_streak<'a>(
+    all: impl IntoIterator<Item = &'a Achievement>,
+    today: Date,
+) -> (usize, bool) {
+    let week_start = |d: Date| {
+        d.checked_sub(jiff::Span::new().days(i64::from(d.weekday().to_sunday_zero_offset())))
+            .unwrap_or(d)
+    };
+    let mut weeks: Vec<Date> = all
+        .into_iter()
+        .filter_map(|a| a.unlocked_on)
+        .map(week_start)
+        .collect();
     weeks.sort();
     weeks.dedup();
     let (mut best, mut run) = (0usize, 0usize);
@@ -176,7 +204,9 @@ pub fn weekly_unlock_streak<'a>(all: impl IntoIterator<Item = &'a Achievement>, 
     }
     let this_week = week_start(today);
     let last_week = this_week.checked_sub(jiff::Span::new().days(7)).ok();
-    let current = weeks.last().is_some_and(|w| *w == this_week || Some(*w) == last_week);
+    let current = weeks
+        .last()
+        .is_some_and(|w| *w == this_week || Some(*w) == last_week);
     (best, current && run > 0)
 }
 
@@ -197,11 +227,17 @@ pub struct SteamAchievement {
 /// Reads one game's achievements from Steam's cache. `Ok(None)` if Steam has no
 /// achievement list for the game on this PC (no achievements, or never synced).
 /// With several Steam accounts, the most recently updated progress file wins.
-pub fn read_steam_achievements(steam_root: &Path, app_id: u32) -> Result<Option<Vec<SteamAchievement>>, String> {
+pub fn read_steam_achievements(
+    steam_root: &Path,
+    app_id: u32,
+) -> Result<Option<Vec<SteamAchievement>>, String> {
     let dir = steam_root.join("appcache").join("stats");
     let schema_path = dir.join(format!("UserGameStatsSchema_{app_id}.bin"));
-    let Ok(schema) = fs::read(&schema_path) else { return Ok(None) };
-    let schema = parse_binary_kv(&schema).ok_or_else(|| format!("Could not read {}", schema_path.display()))?;
+    let Ok(schema) = fs::read(&schema_path) else {
+        return Ok(None);
+    };
+    let schema = parse_binary_kv(&schema)
+        .ok_or_else(|| format!("Could not read {}", schema_path.display()))?;
 
     let suffix = format!("_{app_id}.bin");
     let progress = fs::read_dir(&dir)
@@ -209,7 +245,9 @@ pub fn read_steam_achievements(steam_root: &Path, app_id: u32) -> Result<Option<
         .flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("UserGameStats_") && !n.starts_with("UserGameStatsSchema_") && n.ends_with(&suffix)
+            n.starts_with("UserGameStats_")
+                && !n.starts_with("UserGameStatsSchema_")
+                && n.ends_with(&suffix)
         })
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
         .and_then(|e| fs::read(e.path()).ok())
@@ -221,19 +259,34 @@ pub fn read_steam_achievements(steam_root: &Path, app_id: u32) -> Result<Option<
 fn achievements_from(schema: &Kv, progress: Option<&Kv>) -> Vec<SteamAchievement> {
     let mut out = Vec::new();
     // The schema's root holds one block named after the app id.
-    let Some(Kv::Map(root)) = schema.first_child() else { return out };
-    let Some(Kv::Map(stats)) = root.iter().find(|(k, _)| k.eq_ignore_ascii_case("stats")).map(|(_, v)| v) else {
+    let Some(Kv::Map(root)) = schema.first_child() else {
+        return out;
+    };
+    let Some(Kv::Map(stats)) = root
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("stats"))
+        .map(|(_, v)| v)
+    else {
         return out;
     };
     let cache = progress.and_then(|p| p.get("cache"));
     for (stat_id, stat) in stats {
-        let Some(Kv::Map(bits)) = stat.get("bits") else { continue };
+        let Some(Kv::Map(bits)) = stat.get("bits") else {
+            continue;
+        };
         let stat_progress = cache.and_then(|c| c.get(stat_id));
-        let data = stat_progress.and_then(|s| s.get("data")).and_then(Kv::as_int).unwrap_or(0) as u32;
+        let data = stat_progress
+            .and_then(|s| s.get("data"))
+            .and_then(Kv::as_int)
+            .unwrap_or(0) as u32;
         let times = stat_progress.and_then(|s| s.get("AchievementTimes"));
         for (bit, ach) in bits {
-            let Ok(bit_index) = bit.parse::<u32>() else { continue };
-            let Some(api_name) = ach.get("name").and_then(Kv::as_str) else { continue };
+            let Ok(bit_index) = bit.parse::<u32>() else {
+                continue;
+            };
+            let Some(api_name) = ach.get("name").and_then(Kv::as_str) else {
+                continue;
+            };
             let display = ach.get("display");
             let text = |key: &str| {
                 display
@@ -246,7 +299,11 @@ fn achievements_from(schema: &Kv, progress: Option<&Kv>) -> Vec<SteamAchievement
             let time = times.and_then(|t| t.get(bit)).and_then(Kv::as_int);
             let title = text("name");
             out.push(SteamAchievement {
-                title: if title.is_empty() { api_name.to_owned() } else { title },
+                title: if title.is_empty() {
+                    api_name.to_owned()
+                } else {
+                    title
+                },
                 description: text("desc"),
                 api_name: api_name.to_owned(),
                 unlocked_at: unlocked.then(|| time.unwrap_or(0)),
@@ -268,7 +325,10 @@ pub enum Kv {
 impl Kv {
     pub fn get(&self, key: &str) -> Option<&Kv> {
         match self {
-            Kv::Map(items) => items.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v),
+            Kv::Map(items) => items
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v),
             _ => None,
         }
     }
@@ -407,9 +467,22 @@ mod tests {
 
     fn schema() -> Vec<u8> {
         let mut w = W(Vec::new());
-        w.map("550").int("version", 1).map("stats").map("0").map("bits");
-        for (bit, name, title) in [("0", "ACH_A", "First"), ("1", "ACH_B", "Second"), ("2", "ACH_C", "")] {
-            w.map(bit).str("name", name).map("display").map("name").str("english", title).end();
+        w.map("550")
+            .int("version", 1)
+            .map("stats")
+            .map("0")
+            .map("bits");
+        for (bit, name, title) in [
+            ("0", "ACH_A", "First"),
+            ("1", "ACH_B", "Second"),
+            ("2", "ACH_C", ""),
+        ] {
+            w.map(bit)
+                .str("name", name)
+                .map("display")
+                .map("name")
+                .str("english", title)
+                .end();
             w.map("desc").str("english", "Do it").end().end().end();
         }
         w.end().end().end().end().end();
@@ -420,25 +493,36 @@ mod tests {
     fn reads_steam_achievements() {
         let mut p = W(Vec::new());
         p.map("cache").int("crc", 5).int("PendingChanges", 0);
-        p.map("0").int("data", 0b101).map("AchievementTimes").int("0", 1_700_000_000).end().end();
+        p.map("0")
+            .int("data", 0b101)
+            .map("AchievementTimes")
+            .int("0", 1_700_000_000)
+            .end()
+            .end();
         p.end().end();
 
         let schema = parse_binary_kv(&schema()).unwrap();
         let progress = parse_binary_kv(&p.0).unwrap();
         let list = achievements_from(&schema, Some(&progress));
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0], SteamAchievement {
-            api_name: "ACH_A".into(),
-            title: "First".into(),
-            description: "Do it".into(),
-            unlocked_at: Some(1_700_000_000),
-        });
+        assert_eq!(
+            list[0],
+            SteamAchievement {
+                api_name: "ACH_A".into(),
+                title: "First".into(),
+                description: "Do it".into(),
+                unlocked_at: Some(1_700_000_000),
+            }
+        );
         assert_eq!(list[1].unlocked_at, None);
         assert_eq!(list[2].unlocked_at, Some(0), "unlocked, no time recorded");
         assert_eq!(list[2].title, "ACH_C", "falls back to the API name");
 
         let none = achievements_from(&schema, None);
-        assert!(none.iter().all(|a| a.unlocked_at.is_none()), "no progress file: all locked");
+        assert!(
+            none.iter().all(|a| a.unlocked_at.is_none()),
+            "no progress file: all locked"
+        );
     }
 
     #[test]
@@ -450,7 +534,12 @@ mod tests {
     }
 
     fn unlocked(game_id: GameId, category: &str, day: Option<Date>) -> Achievement {
-        Achievement { game_id, category: category.into(), unlocked_on: day, ..Default::default() }
+        Achievement {
+            game_id,
+            category: category.into(),
+            unlocked_on: day,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -474,7 +563,13 @@ mod tests {
             radar_values(&all, RadarAxis::Category, Some(date(2026, 1, 1)), titles, 8),
             vec![("Time trial".into(), 2), ("Uncategorized".into(), 1)]
         );
-        assert_eq!(Progress::of(&all), Progress { unlocked: 4, total: 5 });
+        assert_eq!(
+            Progress::of(&all),
+            Progress {
+                unlocked: 4,
+                total: 5
+            }
+        );
     }
 
     #[test]
@@ -496,7 +591,9 @@ mod tests {
     #[ignore]
     fn reads_this_pcs_steam_cache() {
         let root = crate::import::find_steam().expect("no Steam install");
-        let list = read_steam_achievements(&root, 550).unwrap().expect("no schema for app 550");
+        let list = read_steam_achievements(&root, 550)
+            .unwrap()
+            .expect("no schema for app 550");
         let done = list.iter().filter(|a| a.unlocked_at.is_some()).count();
         println!("{done} / {} unlocked", list.len());
         for a in list.iter().take(5) {

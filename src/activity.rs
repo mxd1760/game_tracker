@@ -15,7 +15,9 @@ pub struct DayTotal {
 }
 
 /// Sums sessions per day.
-pub fn daily_totals<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> BTreeMap<Date, DayTotal> {
+pub fn daily_totals<'a>(
+    sessions: impl IntoIterator<Item = &'a Session>,
+) -> BTreeMap<Date, DayTotal> {
     let mut days: BTreeMap<Date, DayTotal> = BTreeMap::new();
     for s in sessions {
         let day = days.entry(s.played_on).or_default();
@@ -36,7 +38,10 @@ pub fn level(minutes: u64) -> u8 {
     if minutes == 0 {
         return 0;
     }
-    1 + LEVEL_LIMITS.iter().filter(|limit| minutes >= **limit).count() as u8
+    1 + LEVEL_LIMITS
+        .iter()
+        .filter(|limit| minutes >= **limit)
+        .count() as u8
 }
 
 /// The Sunday on or before `date`. Weeks run Sunday to Saturday, as on GitHub.
@@ -54,7 +59,10 @@ pub struct DateRange {
 impl DateRange {
     /// 53 weeks ending today, starting on a Sunday.
     pub fn past_year(today: Date) -> Self {
-        Self { first: week_start(today).saturating_sub(52.weeks()), last: today }
+        Self {
+            first: week_start(today).saturating_sub(52.weeks()),
+            last: today,
+        }
     }
 
     /// A calendar year, cut off at today.
@@ -105,7 +113,11 @@ pub struct Streaks {
 }
 
 pub fn weekly_streaks(days: &BTreeMap<Date, DayTotal>, today: Date) -> Streaks {
-    let weeks: BTreeSet<Date> = days.keys().filter(|d| **d <= today).map(|d| week_start(*d)).collect();
+    let weeks: BTreeSet<Date> = days
+        .keys()
+        .filter(|d| **d <= today)
+        .map(|d| week_start(*d))
+        .collect();
 
     let mut longest = 0;
     let mut run = 0;
@@ -121,13 +133,21 @@ pub fn weekly_streaks(days: &BTreeMap<Date, DayTotal>, today: Date) -> Streaks {
 
     let this_week = week_start(today);
     let this_week_done = weeks.contains(&this_week);
-    let mut week = if this_week_done { this_week } else { this_week.saturating_sub(1.week()) };
+    let mut week = if this_week_done {
+        this_week
+    } else {
+        this_week.saturating_sub(1.week())
+    };
     let mut current = 0;
     while weeks.contains(&week) {
         current += 1;
         week = week.saturating_sub(1.week());
     }
-    Streaks { current, longest, this_week_done }
+    Streaks {
+        current,
+        longest,
+        this_week_done,
+    }
 }
 
 /// Years with at least one session, newest first.
@@ -142,7 +162,10 @@ mod tests {
     use jiff::civil::date;
 
     fn played(day: Date, minutes: u32) -> Session {
-        Session { minutes, ..Session::new(1, day) }
+        Session {
+            minutes,
+            ..Session::new(1, day)
+        }
     }
 
     fn totals(list: &[(Date, u32)]) -> BTreeMap<Date, DayTotal> {
@@ -152,14 +175,27 @@ mod tests {
 
     #[test]
     fn days_add_up_their_sessions() {
-        let days = totals(&[(date(2026, 12, 2), 30), (date(2026, 12, 2), 45), (date(2026, 12, 3), 10)]);
-        assert_eq!(days[&date(2026, 12, 2)], DayTotal { minutes: 75, sessions: 2 });
+        let days = totals(&[
+            (date(2026, 12, 2), 30),
+            (date(2026, 12, 2), 45),
+            (date(2026, 12, 3), 10),
+        ]);
+        assert_eq!(
+            days[&date(2026, 12, 2)],
+            DayTotal {
+                minutes: 75,
+                sessions: 2
+            }
+        );
         assert_eq!(days.len(), 2);
     }
 
     #[test]
     fn levels_use_fixed_limits() {
-        let levels: Vec<u8> = [0, 1, 29, 30, 59, 60, 119, 120, 600].into_iter().map(level).collect();
+        let levels: Vec<u8> = [0, 1, 29, 30, 59, 60, 119, 120, 600]
+            .into_iter()
+            .map(level)
+            .collect();
         assert_eq!(levels, vec![0, 1, 1, 2, 2, 3, 3, 4, 4]);
     }
 
@@ -172,15 +208,30 @@ mod tests {
         assert_eq!(past.weeks(), 53);
         assert_eq!(past.first.weekday(), jiff::civil::Weekday::Sunday);
         let year = DateRange::year(2026, date(2026, 12, 5));
-        assert_eq!((year.first, year.last), (date(2026, 1, 1), date(2026, 12, 5)));
+        assert_eq!(
+            (year.first, year.last),
+            (date(2026, 1, 1), date(2026, 12, 5))
+        );
         assert!(year.contains(date(2026, 6, 1)) && !year.contains(date(2026, 12, 6)));
     }
 
     #[test]
     fn range_summary_counts_only_the_range() {
-        let days = totals(&[(date(2025, 12, 31), 60), (date(2026, 1, 1), 30), (date(2026, 1, 1), 30), (date(2026, 3, 1), 15)]);
+        let days = totals(&[
+            (date(2025, 12, 31), 60),
+            (date(2026, 1, 1), 30),
+            (date(2026, 1, 1), 30),
+            (date(2026, 3, 1), 15),
+        ]);
         let summary = summarize_range(&days, DateRange::year(2026, date(2026, 12, 5)));
-        assert_eq!(summary, RangeSummary { sessions: 3, minutes: 75, active_days: 2 });
+        assert_eq!(
+            summary,
+            RangeSummary {
+                sessions: 3,
+                minutes: 75,
+                active_days: 2
+            }
+        );
         assert_eq!(years_with_sessions(&days), vec![2026, 2025]);
     }
 
@@ -188,16 +239,50 @@ mod tests {
     fn weekly_streaks_count_whole_weeks() {
         let today = date(2026, 12, 5); // Saturday; this week began Sun 2026-11-29.
         // Three weeks in a row before this one, then nothing logged this week yet.
-        let days = totals(&[(date(2026, 11, 10), 5), (date(2026, 11, 16), 5), (date(2026, 11, 28), 5)]);
-        assert_eq!(weekly_streaks(&days, today), Streaks { current: 3, longest: 3, this_week_done: false });
+        let days = totals(&[
+            (date(2026, 11, 10), 5),
+            (date(2026, 11, 16), 5),
+            (date(2026, 11, 28), 5),
+        ]);
+        assert_eq!(
+            weekly_streaks(&days, today),
+            Streaks {
+                current: 3,
+                longest: 3,
+                this_week_done: false
+            }
+        );
 
         // Logging this week extends it.
-        let days = totals(&[(date(2026, 11, 10), 5), (date(2026, 11, 16), 5), (date(2026, 11, 28), 5), (date(2026, 12, 1), 5)]);
-        assert_eq!(weekly_streaks(&days, today), Streaks { current: 4, longest: 4, this_week_done: true });
+        let days = totals(&[
+            (date(2026, 11, 10), 5),
+            (date(2026, 11, 16), 5),
+            (date(2026, 11, 28), 5),
+            (date(2026, 12, 1), 5),
+        ]);
+        assert_eq!(
+            weekly_streaks(&days, today),
+            Streaks {
+                current: 4,
+                longest: 4,
+                this_week_done: true
+            }
+        );
 
         // A missed full week breaks it; the older run is still the longest.
-        let days = totals(&[(date(2026, 10, 1), 5), (date(2026, 10, 8), 5), (date(2026, 12, 1), 5)]);
-        assert_eq!(weekly_streaks(&days, today), Streaks { current: 1, longest: 2, this_week_done: true });
+        let days = totals(&[
+            (date(2026, 10, 1), 5),
+            (date(2026, 10, 8), 5),
+            (date(2026, 12, 1), 5),
+        ]);
+        assert_eq!(
+            weekly_streaks(&days, today),
+            Streaks {
+                current: 1,
+                longest: 2,
+                this_week_done: true
+            }
+        );
 
         assert_eq!(weekly_streaks(&BTreeMap::new(), today), Streaks::default());
     }

@@ -21,7 +21,8 @@ pub const SCHEMA_VERSION: i64 = 6;
 ///
 /// Version 1 is the original schema. Databases created before versioning existed
 /// report version 0 but already have these tables, hence `IF NOT EXISTS`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE IF NOT EXISTS games (
         id INTEGER PRIMARY KEY,
         title TEXT NOT NULL
@@ -37,7 +38,8 @@ const MIGRATIONS: &[&str] = &["
             ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS metadata_game_id ON metadata(game_id);
-", "
+",
+    "
     -- Version 2: play session logging (#43) and app settings.
     CREATE TABLE sessions (
         id INTEGER PRIMARY KEY,
@@ -61,7 +63,8 @@ const MIGRATIONS: &[&str] = &["
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     );
-", "
+",
+    "
     -- Version 3: user-defined platforms (#47). Names are unique ignoring case.
     CREATE TABLE platforms (
         id INTEGER PRIMARY KEY,
@@ -74,14 +77,17 @@ const MIGRATIONS: &[&str] = &["
         PRIMARY KEY (game_id, platform_id)
     );
     CREATE INDEX game_platforms_platform_id ON game_platforms(platform_id);
-", "
+",
+    "
     -- Version 4: the time of day a session started (#50): local HH:MM.
     -- NULL for sessions logged before this, or when the user cleared it.
     ALTER TABLE sessions ADD COLUMN start_time TEXT;
-", "
+",
+    "
     -- Version 5: an optional alarm on a running timer, in minutes after it started.
     ALTER TABLE timers ADD COLUMN alarm_minutes INTEGER CHECK (alarm_minutes > 0);
-", "
+",
+    "
     -- Version 6: achievements. Personal goals and ones read from Steam's cache.
     CREATE TABLE achievements (
         id INTEGER PRIMARY KEY,
@@ -96,7 +102,8 @@ const MIGRATIONS: &[&str] = &["
         UNIQUE (game_id, source, external_id)
     );
     CREATE INDEX achievements_game_id ON achievements(game_id);
-"];
+",
+];
 
 #[derive(Debug)]
 pub enum RepoError {
@@ -104,7 +111,10 @@ pub enum RepoError {
     Io(std::io::Error),
     Json(serde_json::Error),
     /// The database was written by a newer version of the app.
-    NewerSchema { found: i64, supported: i64 },
+    NewerSchema {
+        found: i64,
+        supported: i64,
+    },
 }
 
 impl fmt::Display for RepoError {
@@ -227,7 +237,11 @@ impl GTRepository {
             results.push(self.save_game_rows(game, None)?);
         }
         tx.commit()?;
-        Ok(games.iter_mut().zip(results).map(|(game, saved)| saved.apply_to(game)).collect())
+        Ok(games
+            .iter_mut()
+            .zip(results)
+            .map(|(game, saved)| saved.apply_to(game))
+            .collect())
     }
 
     /// Writes one game's rows. Must run inside a transaction. Returns what the
@@ -270,7 +284,8 @@ impl GTRepository {
         }
 
         // Re-link platforms, in the listing's order.
-        self.conn.execute("DELETE FROM game_platforms WHERE game_id = ?1", [game_id])?;
+        self.conn
+            .execute("DELETE FROM game_platforms WHERE game_id = ?1", [game_id])?;
         let mut platforms = Vec::with_capacity(game.platforms.len());
         for name in &game.platforms {
             let (platform_id, stored_name) = self.platform_named(name)?;
@@ -282,15 +297,21 @@ impl GTRepository {
                 platforms.push(stored_name);
             }
         }
-        Ok(SavedRows { game_id, new_meta_ids: new_ids, platforms })
+        Ok(SavedRows {
+            game_id,
+            new_meta_ids: new_ids,
+            platforms,
+        })
     }
 
     /// The platform with this name (ignoring case), created if it doesn't exist.
     /// Returns its id and stored name.
     fn platform_named(&self, name: &str) -> RepoResult<(PlatformId, String)> {
         let name = name.trim();
-        self.conn
-            .execute("INSERT INTO platforms (name) VALUES (?1) ON CONFLICT(name) DO NOTHING", [name])?;
+        self.conn.execute(
+            "INSERT INTO platforms (name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
+            [name],
+        )?;
         Ok(self.conn.query_row(
             "SELECT id, name FROM platforms WHERE name = ?1",
             [name],
@@ -300,17 +321,25 @@ impl GTRepository {
 
     /// Every platform, sorted by name.
     pub fn get_platforms(&self) -> RepoResult<Platforms> {
-        let mut statement =
-            self.conn.prepare("SELECT id, name, launchable FROM platforms ORDER BY name")?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name, launchable FROM platforms ORDER BY name")?;
         let platforms = statement
-            .query_map([], |r| Ok(Platform { id: r.get(0)?, name: r.get(1)?, launchable: r.get(2)? }))?
+            .query_map([], |r| {
+                Ok(Platform {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    launchable: r.get(2)?,
+                })
+            })?
             .collect::<Result<_, _>>()?;
         Ok(Platforms(platforms))
     }
 
     /// Creates a platform no game uses yet. Fails if the name is taken.
     pub fn add_platform(&self, name: &str) -> RepoResult<PlatformId> {
-        self.conn.execute("INSERT INTO platforms (name) VALUES (?1)", [name.trim()])?;
+        self.conn
+            .execute("INSERT INTO platforms (name) VALUES (?1)", [name.trim()])?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -329,7 +358,8 @@ impl GTRepository {
 
     /// Deletes a platform. Games keep everything else; they're only unlinked.
     pub fn remove_platform(&self, id: PlatformId) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM platforms WHERE id = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM platforms WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -353,7 +383,8 @@ impl GTRepository {
             ),
             (TAG, tag, platform_id),
         )?;
-        self.conn.execute(&format!("DELETE FROM metadata WHERE {tagged}"), (TAG, tag))?;
+        self.conn
+            .execute(&format!("DELETE FROM metadata WHERE {tagged}"), (TAG, tag))?;
         tx.commit()?;
         Ok(games as usize)
     }
@@ -393,14 +424,20 @@ impl GTRepository {
         while let Some(row) = rows.next()? {
             let played_on: String = row.get(2)?;
             let played_on: Date = played_on.parse().map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             })?;
             let start_time: Option<String> = row.get(7)?;
-            let start_time: Option<Time> = start_time
-                .map(|t| t.parse())
-                .transpose()
-                .map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(e))
+            let start_time: Option<Time> =
+                start_time.map(|t| t.parse()).transpose().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        7,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
                 })?;
             let session = Session {
                 id: Some(row.get(0)?),
@@ -457,7 +494,10 @@ impl GTRepository {
         let tx = self.conn.unchecked_transaction()?;
         let saved = self.save_game_rows(game, None)?;
         let game_id = saved.game_id;
-        let session_id = self.write_session_row(&Session { game_id, ..session.clone() })?;
+        let session_id = self.write_session_row(&Session {
+            game_id,
+            ..session.clone()
+        })?;
         tx.commit()?;
         saved.apply_to(game);
         session.game_id = game_id;
@@ -513,18 +553,25 @@ impl GTRepository {
     }
 
     pub fn remove_session(&self, id: SessionId) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM sessions WHERE id = ?1", (id,))?;
+        self.conn
+            .execute("DELETE FROM sessions WHERE id = ?1", (id,))?;
         Ok(())
     }
 
     /// Running timers by game id.
     pub fn get_timers(&self) -> RepoResult<HashMap<GameId, Timer>> {
-        let mut statement = self.conn.prepare("SELECT game_id, started_at, alarm_minutes FROM timers")?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT game_id, started_at, alarm_minutes FROM timers")?;
         let mut rows = statement.query([])?;
         let mut timers = HashMap::new();
         while let Some(row) = rows.next()? {
             let started = Timestamp::from_second(row.get(1)?).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Integer, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Integer,
+                    Box::new(e),
+                )
             })?;
             timers.insert(row.get(0)?, Timer::new(started, row.get(2)?));
         }
@@ -543,7 +590,11 @@ impl GTRepository {
     }
 
     /// Changes (or clears) a running timer's alarm.
-    pub fn set_timer_alarm(&self, game_id: GameId, alarm_minutes: Option<u32>) -> rusqlite::Result<()> {
+    pub fn set_timer_alarm(
+        &self,
+        game_id: GameId,
+        alarm_minutes: Option<u32>,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE timers SET alarm_minutes = ?2 WHERE game_id = ?1",
             (game_id, alarm_minutes),
@@ -552,7 +603,8 @@ impl GTRepository {
     }
 
     pub fn stop_timer(&self, game_id: GameId) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM timers WHERE game_id = ?1", (game_id,))?;
+        self.conn
+            .execute("DELETE FROM timers WHERE game_id = ?1", (game_id,))?;
         Ok(())
     }
 
@@ -566,9 +618,14 @@ impl GTRepository {
         let mut all: HashMap<GameId, Vec<Achievement>> = HashMap::new();
         while let Some(row) = rows.next()? {
             let unlocked_on: Option<String> = row.get(7)?;
-            let unlocked_on: Option<Date> = unlocked_on.map(|d| d.parse()).transpose().map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(e))
-            })?;
+            let unlocked_on: Option<Date> =
+                unlocked_on.map(|d| d.parse()).transpose().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        7,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
             let a = Achievement {
                 id: Some(row.get(0)?),
                 game_id: row.get(1)?,
@@ -627,7 +684,8 @@ impl GTRepository {
     }
 
     pub fn remove_achievement(&self, id: AchievementId) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM achievements WHERE id = ?1", [id])?;
+        self.conn
+            .execute("DELETE FROM achievements WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -683,7 +741,9 @@ impl GTRepository {
     pub fn get_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
         use rusqlite::OptionalExtension;
         self.conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", (key,), |r| r.get(0))
+            .query_row("SELECT value FROM settings WHERE key = ?1", (key,), |r| {
+                r.get(0)
+            })
             .optional()
     }
 
@@ -697,7 +757,8 @@ impl GTRepository {
     }
 
     pub fn remove_game(&self, id: GameId) -> rusqlite::Result<GameId> {
-        self.conn.execute("DELETE FROM games WHERE id = ?1", (id,))?;
+        self.conn
+            .execute("DELETE FROM games WHERE id = ?1", (id,))?;
         Ok(id)
     }
 

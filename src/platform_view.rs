@@ -39,7 +39,13 @@ pub fn platform_picker(
     }
 
     let available = catalog.available(game);
-    let added = name_input(ui, "platform_input", input, "Type a platform, e.g. Steam", &available);
+    let added = name_input(
+        ui,
+        "platform_input",
+        input,
+        "Type a platform, e.g. Steam",
+        &available,
+    );
     if catalog.0.is_empty() {
         ui.weak("Platforms you add are offered here for your other games.");
     }
@@ -51,8 +57,11 @@ pub fn platform_picker(
 /// Buttons for existing platforms that add a name to a comma-separated list,
 /// for the log dialog's "Where do you play it?" question.
 pub fn append_suggestions(ui: &mut egui::Ui, text: &mut String, catalog: &Platforms) {
-    let typed: Vec<String> =
-        text.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+    let typed: Vec<String> = text
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
     ui.horizontal_wrapped(|ui| {
         for p in catalog.0.iter().take(SHOWN_SUGGESTIONS) {
             if typed.contains(&p.name.to_lowercase()) {
@@ -122,15 +131,17 @@ pub fn manager_window(
             if catalog.0.is_empty() {
                 ui.label("No platforms yet. Add one below, or on a game in Edit.");
             }
-            egui::Grid::new("platforms").num_columns(4).striped(true).spacing([12.0, 4.0]).show(
-                ui,
-                |ui| {
+            egui::Grid::new("platforms")
+                .num_columns(4)
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
                     for p in &catalog.0 {
                         match &mut state.renaming {
                             Some((id, name)) if *id == p.id => {
                                 let edit = ui.text_edit_singleline(name);
-                                let enter =
-                                    edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let enter = edit.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 if enter && !name.trim().is_empty() {
                                     action = Some(PlatformAction::Update(Platform {
                                         name: name.trim().to_owned(),
@@ -157,7 +168,10 @@ pub fn manager_window(
                             )
                             .changed()
                         {
-                            action = Some(PlatformAction::Update(Platform { launchable, ..p.clone() }));
+                            action = Some(PlatformAction::Update(Platform {
+                                launchable,
+                                ..p.clone()
+                            }));
                         }
                         ui.horizontal(|ui| {
                             if state.confirm_delete == Some(p.id) {
@@ -173,8 +187,15 @@ pub fn manager_window(
                                     state.confirm_delete = None;
                                 }
                             } else if state.renaming.as_ref().is_some_and(|(id, _)| *id == p.id) {
-                                let name = state.renaming.as_ref().map(|(_, n)| n.trim()).unwrap_or("");
-                                if ui.add_enabled(!name.is_empty(), egui::Button::new("Save").small()).clicked() {
+                                let name =
+                                    state.renaming.as_ref().map(|(_, n)| n.trim()).unwrap_or("");
+                                if ui
+                                    .add_enabled(
+                                        !name.is_empty(),
+                                        egui::Button::new("Save").small(),
+                                    )
+                                    .clicked()
+                                {
                                     action = Some(PlatformAction::Update(Platform {
                                         name: name.to_owned(),
                                         ..p.clone()
@@ -194,8 +215,7 @@ pub fn manager_window(
                         });
                         ui.end_row();
                     }
-                },
-            );
+                });
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -207,7 +227,8 @@ pub fn manager_window(
                 let name = state.new_name.trim();
                 let can_add = !name.is_empty() && catalog.find(name).is_none();
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.add_enabled(can_add, egui::Button::new("Add")).clicked() || (enter && can_add) {
+                if ui.add_enabled(can_add, egui::Button::new("Add")).clicked() || (enter && can_add)
+                {
                     action = Some(PlatformAction::Add(name.to_owned()));
                 }
             });
@@ -218,7 +239,11 @@ pub fn manager_window(
                 ui.label("Turn a tag into a platform");
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("tag_to_platform")
-                        .selected_text(if state.tag.is_empty() { "Choose a tag" } else { &state.tag })
+                        .selected_text(if state.tag.is_empty() {
+                            "Choose a tag"
+                        } else {
+                            &state.tag
+                        })
                         .show_ui(ui, |ui| {
                             for tag in tags {
                                 ui.selectable_value(&mut state.tag, tag.clone(), tag);

@@ -95,7 +95,10 @@ struct StoredStatus {
 impl StatusEntry {
     /// The stored value, e.g. `{"status":"paused","since":"2026-12-12"}`.
     pub fn encode(&self) -> serde_json::Result<String> {
-        serde_json::to_string(&StoredStatus { status: self.status, since: self.since.map(|d| d.to_string()) })
+        serde_json::to_string(&StoredStatus {
+            status: self.status,
+            since: self.since.map(|d| d.to_string()),
+        })
     }
 
     /// `None` if the value can't be read (unknown status or a bad date).
@@ -105,7 +108,10 @@ impl StatusEntry {
             Some(text) => Some(text.parse().ok()?),
             None => None,
         };
-        Some(Self { status: stored.status, since })
+        Some(Self {
+            status: stored.status,
+            since,
+        })
     }
 }
 
@@ -145,7 +151,14 @@ impl ShownStatus {
 }
 
 /// Every name a `status:` search understands, for suggestions.
-pub const SEARCH_KEYS: [&str; 6] = ["playing", "paused", "completed", "abandoned", "unplayed", "started"];
+pub const SEARCH_KEYS: [&str; 6] = [
+    "playing",
+    "paused",
+    "completed",
+    "abandoned",
+    "unplayed",
+    "started",
+];
 
 /// The status to show for a game with these session stats.
 pub fn shown_status(game: &GameListing, stats: &SessionStats) -> ShownStatus {
@@ -172,15 +185,35 @@ mod tests {
 
     #[test]
     fn entries_round_trip_and_bad_values_are_rejected() {
-        let dated = StatusEntry { status: PlayStatus::Paused, since: Some(date(2026, 12, 12)) };
-        assert_eq!(dated.encode().unwrap(), r#"{"status":"paused","since":"2026-12-12"}"#);
+        let dated = StatusEntry {
+            status: PlayStatus::Paused,
+            since: Some(date(2026, 12, 12)),
+        };
+        assert_eq!(
+            dated.encode().unwrap(),
+            r#"{"status":"paused","since":"2026-12-12"}"#
+        );
         assert_eq!(StatusEntry::decode(&dated.encode().unwrap()), Some(dated));
-        let undated = StatusEntry { status: PlayStatus::Completed, since: None };
+        let undated = StatusEntry {
+            status: PlayStatus::Completed,
+            since: None,
+        };
         assert_eq!(undated.encode().unwrap(), r#"{"status":"completed"}"#);
-        assert_eq!(StatusEntry::decode(&undated.encode().unwrap()), Some(undated));
+        assert_eq!(
+            StatusEntry::decode(&undated.encode().unwrap()),
+            Some(undated)
+        );
 
-        assert_eq!(StatusEntry::decode(r#"{"status":"wishlist"}"#), None, "unknown status");
-        assert_eq!(StatusEntry::decode(r#"{"status":"paused","since":"yesterday"}"#), None, "bad date");
+        assert_eq!(
+            StatusEntry::decode(r#"{"status":"wishlist"}"#),
+            None,
+            "unknown status"
+        );
+        assert_eq!(
+            StatusEntry::decode(r#"{"status":"paused","since":"yesterday"}"#),
+            None,
+            "bad date"
+        );
         assert_eq!(StatusEntry::decode("paused"), None, "not JSON");
     }
 
@@ -188,17 +221,29 @@ mod tests {
     fn unset_status_is_guessed_from_playtime() {
         let mut game = GameListing::from_title("G".into());
         let none = SessionStats::default();
-        let logged = SessionStats { count: 1, minutes: 30, last_played: Some(date(2026, 12, 1)) };
+        let logged = SessionStats {
+            count: 1,
+            minutes: 30,
+            last_played: Some(date(2026, 12, 1)),
+        };
         assert_eq!(shown_status(&game, &none), ShownStatus::GuessedUnplayed);
         assert_eq!(shown_status(&game, &logged), ShownStatus::GuessedStarted);
 
         game.metadata.push(GameMetadata::TimePlayed(None, 0));
-        assert_eq!(shown_status(&game, &none), ShownStatus::GuessedUnplayed, "zero playtime isn't playing");
+        assert_eq!(
+            shown_status(&game, &none),
+            ShownStatus::GuessedUnplayed,
+            "zero playtime isn't playing"
+        );
         game.metadata = vec![GameMetadata::TimePlayed(None, 90)];
         assert_eq!(shown_status(&game, &none), ShownStatus::GuessedStarted);
 
         game.set_status(Some(PlayStatus::Abandoned), date(2026, 12, 12));
-        assert_eq!(guessed_status(&game, &none), ShownStatus::GuessedStarted, "a set status is ignored");
+        assert_eq!(
+            guessed_status(&game, &none),
+            ShownStatus::GuessedStarted,
+            "a set status is ignored"
+        );
         let shown = shown_status(&game, &logged);
         assert_eq!(shown.search_key(), "abandoned");
         assert!(!shown.is_guess());

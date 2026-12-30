@@ -6,8 +6,8 @@ use jiff::{Timestamp, civil::Date};
 
 use crate::game_listing::{GameListing, GameMetadata, MAX_RATING, WebLink, format_playtime};
 use crate::platform_view::platform_picker;
-use crate::play_status::{PlayStatus, ShownStatus, guessed_status, shown_status};
 use crate::platforms::Platforms;
+use crate::play_status::{PlayStatus, ShownStatus, guessed_status, shown_status};
 use crate::suggest_view::name_input;
 
 /// True if the game has this tag, ignoring case and surrounding spaces.
@@ -15,7 +15,9 @@ fn has_tag(game: &GameListing, tag: &str) -> bool {
     let tag = tag.trim().to_lowercase();
     game.tags().any(|t| t.trim().to_lowercase() == tag)
 }
-use crate::sessions::{SessionStats, Timer, format_date, format_elapsed, relative_day, total_playtime};
+use crate::sessions::{
+    SessionStats, Timer, format_date, format_elapsed, relative_day, total_playtime,
+};
 
 /// Something the user asked for from the details view.
 pub enum DetailAction {
@@ -92,7 +94,10 @@ pub fn show_details(
                 .on_hover_text("Session timer running");
             if let Some(alarm) = timer.alarm_minutes {
                 if timer.alarm_due(info.now) {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("⏰ {} is up", format_playtime(u64::from(alarm))));
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("⏰ {} is up", format_playtime(u64::from(alarm))),
+                    );
                 } else {
                     ui.weak(format!("⏰ at {}", format_playtime(u64::from(alarm))))
                         .on_hover_text("You'll get a reminder when this much time has passed");
@@ -105,9 +110,12 @@ pub fn show_details(
     } else if info.timer_enabled {
         ui.menu_button("⏱ Start timer", |ui| {
             ui.weak("Remind me after…");
-            for (label, alarm) in
-                [("30 min", Some(30)), ("1 hour", Some(60)), ("2 hours", Some(120)), ("No reminder", None)]
-            {
+            for (label, alarm) in [
+                ("30 min", Some(30)),
+                ("1 hour", Some(60)),
+                ("2 hours", Some(120)),
+                ("No reminder", None),
+            ] {
                 if ui.button(label).clicked() {
                     action = Some(DetailAction::StartTimer(alarm));
                     ui.close();
@@ -121,7 +129,10 @@ pub fn show_details(
                 ui.add(egui::DragValue::new(&mut h).range(0..=12).suffix(" h"));
                 ui.add(egui::DragValue::new(&mut m).range(0..=59).suffix(" m"));
                 minutes = h * 60 + m;
-                if ui.add_enabled(minutes > 0, egui::Button::new("Start")).clicked() {
+                if ui
+                    .add_enabled(minutes > 0, egui::Button::new("Start"))
+                    .clicked()
+                {
                     action = Some(DetailAction::StartTimer(Some(minutes)));
                     ui.close();
                 }
@@ -279,7 +290,8 @@ pub fn show_details(
         ui.add_space(8.0);
         ui.label("Links");
         for link in links {
-            ui.hyperlink_to(&link.name, &link.url).on_hover_text(&link.url);
+            ui.hyperlink_to(&link.name, &link.url)
+                .on_hover_text(&link.url);
         }
     }
 
@@ -325,7 +337,11 @@ fn status_editor(ui: &mut egui::Ui, draft: &mut GameListing, info: &EditInfo) {
                 *since = (*since).min(info.today);
             }
             None => {
-                if ui.small_button("+ Date").on_hover_text("When the status was set").clicked() {
+                if ui
+                    .small_button("+ Date")
+                    .on_hover_text("When the status was set")
+                    .clicked()
+                {
                     entry.since = Some(info.today);
                 }
             }
@@ -406,74 +422,83 @@ pub fn edit_form(
     ui.add_space(8.0);
     let launchable = platforms.is_launchable(draft);
 
-    egui::Grid::new("game_edit").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Status").on_hover_text(
-            "Where you are with this game. Without a status, one is guessed from the playtime.",
-        );
-        ui.horizontal(|ui| status_editor(ui, draft, info));
-        ui.end_row();
+    egui::Grid::new("game_edit")
+        .num_columns(3)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Status").on_hover_text(
+                "Where you are with this game. Without a status, one is guessed from the playtime.",
+            );
+            ui.horizontal(|ui| status_editor(ui, draft, info));
+            ui.end_row();
 
-        // Single-valued fields: one row each, or an "add" button when absent.
-        let mut has = (false, false, false);
-        for (i, item) in draft.metadata.iter_mut().enumerate() {
-            match item {
-                GameMetadata::PersonalRating(_, r) if !has.0 => {
-                    has.0 = true;
-                    ui.label("Rating");
-                    ui.add(egui::DragValue::new(r).range(0..=MAX_RATING).suffix(format!(" / {MAX_RATING}")));
-                }
-                GameMetadata::TimePlayed(_, minutes) if !has.1 => {
-                    has.1 = true;
-                    ui.label("Earlier playtime").on_hover_text(
-                        "Time played before you started logging sessions. \
+            // Single-valued fields: one row each, or an "add" button when absent.
+            let mut has = (false, false, false);
+            for (i, item) in draft.metadata.iter_mut().enumerate() {
+                match item {
+                    GameMetadata::PersonalRating(_, r) if !has.0 => {
+                        has.0 = true;
+                        ui.label("Rating");
+                        ui.add(
+                            egui::DragValue::new(r)
+                                .range(0..=MAX_RATING)
+                                .suffix(format!(" / {MAX_RATING}")),
+                        );
+                    }
+                    GameMetadata::TimePlayed(_, minutes) if !has.1 => {
+                        has.1 = true;
+                        ui.label("Earlier playtime").on_hover_text(
+                            "Time played before you started logging sessions. \
                          Logged sessions are added on top of this.",
-                    );
-                    ui.horizontal(|ui| {
-                        let (mut h, mut m) = (*minutes / 60, *minutes % 60);
-                        ui.add(egui::DragValue::new(&mut h).suffix(" h"));
-                        ui.add(egui::DragValue::new(&mut m).range(0..=59).suffix(" m"));
-                        *minutes = h.saturating_mul(60).saturating_add(m);
-                    });
-                }
-                GameMetadata::LaunchCommand(_, cmd) if !has.2 => {
-                    has.2 = true;
-                    ui.label("Launch");
-                    ui.add(
-                        egui::TextEdit::singleline(cmd)
-                            .hint_text("steam://rungameid/…, a path to the game, or a command")
-                            .desired_width(320.0),
-                    )
-                    .on_hover_text(
-                        "A URL is opened by its handler (e.g. Steam).\n\
+                        );
+                        ui.horizontal(|ui| {
+                            let (mut h, mut m) = (*minutes / 60, *minutes % 60);
+                            ui.add(egui::DragValue::new(&mut h).suffix(" h"));
+                            ui.add(egui::DragValue::new(&mut m).range(0..=59).suffix(" m"));
+                            *minutes = h.saturating_mul(60).saturating_add(m);
+                        });
+                    }
+                    GameMetadata::LaunchCommand(_, cmd) if !has.2 => {
+                        has.2 = true;
+                        ui.label("Launch");
+                        ui.add(
+                            egui::TextEdit::singleline(cmd)
+                                .hint_text("steam://rungameid/…, a path to the game, or a command")
+                                .desired_width(320.0),
+                        )
+                        .on_hover_text(
+                            "A URL is opened by its handler (e.g. Steam).\n\
                          A path to an .exe starts it from its own folder.\n\
                          Anything else runs as a shell command.",
-                    );
+                        );
+                    }
+                    _ => continue,
                 }
-                _ => continue,
+                if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
             }
-            if ui.small_button("✖").on_hover_text("Remove").clicked() {
-                remove = Some(i);
+            let (has_rating, has_playtime, has_launch) = has;
+            if !(has_rating && has_playtime && (has_launch || !launchable)) {
+                ui.label("");
+                ui.horizontal(|ui| {
+                    if !has_rating && ui.button("+ Rating").clicked() {
+                        draft.metadata.push(GameMetadata::PersonalRating(None, 0));
+                    }
+                    if !has_playtime && ui.button("+ Earlier playtime").clicked() {
+                        draft.metadata.push(GameMetadata::TimePlayed(None, 0));
+                    }
+                    // Hidden for console games (an existing command is still shown).
+                    if !has_launch && launchable && ui.button("+ Launch command").clicked() {
+                        draft
+                            .metadata
+                            .push(GameMetadata::LaunchCommand(None, String::new()));
+                    }
+                });
+                ui.end_row();
             }
-            ui.end_row();
-        }
-        let (has_rating, has_playtime, has_launch) = has;
-        if !(has_rating && has_playtime && (has_launch || !launchable)) {
-            ui.label("");
-            ui.horizontal(|ui| {
-                if !has_rating && ui.button("+ Rating").clicked() {
-                    draft.metadata.push(GameMetadata::PersonalRating(None, 0));
-                }
-                if !has_playtime && ui.button("+ Earlier playtime").clicked() {
-                    draft.metadata.push(GameMetadata::TimePlayed(None, 0));
-                }
-                // Hidden for console games (an existing command is still shown).
-                if !has_launch && launchable && ui.button("+ Launch command").clicked() {
-                    draft.metadata.push(GameMetadata::LaunchCommand(None, String::new()));
-                }
-            });
-            ui.end_row();
-        }
-    });
+        });
 
     ui.add_space(8.0);
     ui.label("Tags");
@@ -495,10 +520,18 @@ pub fn edit_form(
             ui.weak("None yet");
         }
     });
-    let available: Vec<&str> =
-        tags.iter().map(String::as_str).filter(|t| !has_tag(draft, t)).collect();
-    if let Some(tag) = name_input(ui, "tag_input", &mut inputs.tag, "Type a tag, e.g. platformer", &available)
-        && !has_tag(draft, &tag)
+    let available: Vec<&str> = tags
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !has_tag(draft, t))
+        .collect();
+    if let Some(tag) = name_input(
+        ui,
+        "tag_input",
+        &mut inputs.tag,
+        "Type a tag, e.g. platformer",
+        &available,
+    ) && !has_tag(draft, &tag)
     {
         draft.metadata.push(GameMetadata::Tag(None, tag));
     }
@@ -508,7 +541,11 @@ pub fn edit_form(
     for (i, item) in draft.metadata.iter_mut().enumerate() {
         if let GameMetadata::WebsiteLink(_, link) = item {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut link.name).hint_text("Name").desired_width(120.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut link.name)
+                        .hint_text("Name")
+                        .desired_width(120.0),
+                );
                 ui.add(egui::TextEdit::singleline(&mut link.url).hint_text("https://…"));
                 if ui.small_button("✖").on_hover_text("Remove").clicked() {
                     remove = Some(i);
@@ -519,7 +556,10 @@ pub fn edit_form(
     if ui.button("+ Link").clicked() {
         draft.metadata.push(GameMetadata::WebsiteLink(
             None,
-            WebLink { name: String::new(), url: String::new() },
+            WebLink {
+                name: String::new(),
+                url: String::new(),
+            },
         ));
     }
 

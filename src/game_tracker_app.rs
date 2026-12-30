@@ -17,10 +17,12 @@ use crate::{
     import_view::{self, ImportWizard},
     launch,
     library::{self, GroupBy, ListGroup, SortOrder, TermKind},
-    play_status::{self, PlayStatus},
     platform_view::{self, PlatformAction, PlatformManager},
     platforms::Platforms,
-    session_view::{self, GamePicker, HistoryAction, LogAction, LogForm, PickedGame, PickerOptions},
+    play_status::{self, PlayStatus},
+    session_view::{
+        self, GamePicker, HistoryAction, LogAction, LogForm, PickedGame, PickerOptions,
+    },
     sessions::{self, GapAnswer, LogTiming, Session, SessionId, SessionStats, Timer},
     suggest_view,
 };
@@ -148,13 +150,21 @@ fn game_row(
 ) -> Option<RowAction> {
     let status = game.status().map(|s| s.status);
     let icon = status.and_then(PlayStatus::icon);
-    let label = [timer_running.then_some("⏱"), icon, Some(game.title.as_str())]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let label = [
+        timer_running.then_some("⏱"),
+        icon,
+        Some(game.title.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
     let hidden = game.is_hidden();
-    let text = if hidden { egui::RichText::new(label).weak().italics() } else { egui::RichText::new(label) };
+    let text = if hidden {
+        egui::RichText::new(label).weak().italics()
+    } else {
+        egui::RichText::new(label)
+    };
     let mut item = ui.selectable_label(selected, text);
     let hover = [
         status.filter(|_| icon.is_some()).map(PlayStatus::label),
@@ -219,7 +229,12 @@ impl GameTrackerApp {
             }
         };
         // A settings error was already reported above.
-        let timer_on_launch = repo.get_setting(LAUNCH_TIMER_SETTING).ok().flatten().as_deref() == Some("true");
+        let timer_on_launch = repo
+            .get_setting(LAUNCH_TIMER_SETTING)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("true");
         let log_timing = repo
             .get_setting(LOG_TIMING_SETTING)
             .ok()
@@ -248,8 +263,14 @@ impl GameTrackerApp {
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
 
-        let status =(!errors.is_empty()).then(|| Status { message: errors.join(" "), is_error: true });
-        let stats = sessions.iter().map(|(id, list)| (*id, sessions::summarize(list))).collect();
+        let status = (!errors.is_empty()).then(|| Status {
+            message: errors.join(" "),
+            is_error: true,
+        });
+        let stats = sessions
+            .iter()
+            .map(|(id, list)| (*id, sessions::summarize(list)))
+            .collect();
         let mut app = Self {
             repo,
             games,
@@ -295,12 +316,8 @@ impl GameTrackerApp {
     /// Re-filters and re-sorts the list. Call after games change: it also
     /// rebuilds the tag list used for suggestions.
     fn refresh_list(&mut self) {
-        let mut ids = library::filter_and_sort(
-            &self.games,
-            &self.stats,
-            &self.filter_expression,
-            self.sort,
-        );
+        let mut ids =
+            library::filter_and_sort(&self.games, &self.stats, &self.filter_expression, self.sort);
         self.hidden_matches = ids.iter().filter(|id| self.games[id].is_hidden()).count();
         if !self.show_hidden {
             ids.retain(|id| !self.games[id].is_hidden());
@@ -318,7 +335,10 @@ impl GameTrackerApp {
         let result = [
             (SORT_SETTING, self.sort.key()),
             (GROUP_SETTING, self.group_by.key()),
-            (SHOW_HIDDEN_SETTING, if self.show_hidden { "true" } else { "false" }),
+            (
+                SHOW_HIDDEN_SETTING,
+                if self.show_hidden { "true" } else { "false" },
+            ),
             (COLLAPSED_SETTING, collapsed.as_str()),
         ]
         .into_iter()
@@ -362,7 +382,9 @@ impl GameTrackerApp {
     /// and duration come from the timer and saving also clears it. Without it,
     /// the session is assumed to have just ended.
     fn open_log_form(&mut self, game_id: GameId, timer_started: Option<Timestamp>) {
-        let Some(game) = self.games.get(&game_id) else { return };
+        let Some(game) = self.games.get(&game_id) else {
+            return;
+        };
         let mut session = Session::new(game_id, Self::today());
         let timed_minutes = timer_started.map(|started| {
             session.set_start(started.to_zoned(jiff::tz::TimeZone::system()).datetime());
@@ -384,7 +406,11 @@ impl GameTrackerApp {
     /// the game (or types a new one) in the dialog.
     fn open_general_log(&mut self) {
         // The game id is filled in once a game is picked.
-        let mut form = LogForm::around_now(Session::new(0, Self::today()), String::new(), self.log_timing);
+        let mut form = LogForm::around_now(
+            Session::new(0, Self::today()),
+            String::new(),
+            self.log_timing,
+        );
         form.picker = Some(GamePicker::default());
         self.log_form = Some(form);
     }
@@ -394,18 +420,29 @@ impl GameTrackerApp {
         const SHOWN: usize = 8;
         let query = query.trim();
         let titled = |ids: Vec<GameId>| {
-            ids.into_iter().map(|id| (id, self.games[&id].title.clone())).collect()
+            ids.into_iter()
+                .map(|id| (id, self.games[&id].title.clone()))
+                .collect()
         };
         if query.is_empty() {
             PickerOptions {
                 heading: "Suggested",
-                games: titled(library::recently_relevant_games(&self.games, &self.stats, SHOWN)),
+                games: titled(library::recently_relevant_games(
+                    &self.games,
+                    &self.stats,
+                    SHOWN,
+                )),
                 offer_new: None,
             }
         } else {
             PickerOptions {
                 heading: "Matches",
-                games: titled(library::search_games(&self.games, &self.stats, query, SHOWN)),
+                games: titled(library::search_games(
+                    &self.games,
+                    &self.stats,
+                    query,
+                    SHOWN,
+                )),
                 offer_new: (!library::has_title(&self.games, query)).then(|| query.to_owned()),
             }
         }
@@ -424,7 +461,9 @@ impl GameTrackerApp {
             PickedGame::Existing(id) => self.games.get(id).map(|g| g.title.clone()),
             PickedGame::New(title) => Some(title.clone()),
         };
-        let Some(form) = &mut self.log_form else { return };
+        let Some(form) = &mut self.log_form else {
+            return;
+        };
         let Some(title) = title else { return };
         if let PickedGame::Existing(id) = choice {
             form.session.game_id = id;
@@ -460,13 +499,19 @@ impl GameTrackerApp {
 
     /// Saves the log dialog. On failure the dialog stays open.
     fn save_log(&mut self) {
-        let Some(form) = self.log_form.take() else { return };
+        let Some(form) = self.log_form.take() else {
+            return;
+        };
         if let Some(problem) = form.problem(Self::now_local()) {
             self.error(problem);
             self.log_form = Some(form);
             return;
         }
-        if let Some(GamePicker { choice: Some(PickedGame::New(title)), .. }) = &form.picker {
+        if let Some(GamePicker {
+            choice: Some(PickedGame::New(title)),
+            ..
+        }) = &form.picker
+        {
             let title = title.clone();
             self.save_log_for_new_game(form, title);
             return;
@@ -483,7 +528,10 @@ impl GameTrackerApp {
             }
         }
         let stop_timer = form.timed_minutes.is_some();
-        match self.repo.log_session(&mut session, updated_game.as_mut(), stop_timer) {
+        match self
+            .repo
+            .log_session(&mut session, updated_game.as_mut(), stop_timer)
+        {
             Ok(_) => {
                 let list = self.sessions.entry(game_id).or_default();
                 list.retain(|s| s.id != session.id);
@@ -521,7 +569,9 @@ impl GameTrackerApp {
     /// Adds a game that isn't in the library yet, together with its first session.
     fn save_log_for_new_game(&mut self, form: LogForm, title: String) {
         if library::has_title(&self.games, &title) {
-            self.error(format!("\"{title}\" is already in your library. Pick it from the list."));
+            self.error(format!(
+                "\"{title}\" is already in your library. Pick it from the list."
+            ));
             self.log_form = Some(form);
             return;
         }
@@ -573,10 +623,15 @@ impl GameTrackerApp {
                 self.timers.insert(game_id, timer);
                 self.alarms_shown.remove(&game_id);
                 let reminder = match timer.alarm_minutes {
-                    Some(m) => format!(" You'll get a reminder after {}.", crate::game_listing::format_playtime(u64::from(m))),
+                    Some(m) => format!(
+                        " You'll get a reminder after {}.",
+                        crate::game_listing::format_playtime(u64::from(m))
+                    ),
                     None => String::new(),
                 };
-                self.info(format!("Timer started.{reminder} Stop it when you're done to log the session."));
+                self.info(format!(
+                    "Timer started.{reminder} Stop it when you're done to log the session."
+                ));
             }
             Err(e) => self.error(format!("Could not start the timer: {e}")),
         }
@@ -594,7 +649,9 @@ impl GameTrackerApp {
 
     /// Moves a timer's alarm `extra` minutes into the future.
     fn snooze_alarm(&mut self, game_id: GameId, extra: u32) {
-        let Some(timer) = self.timers.get(&game_id) else { return };
+        let Some(timer) = self.timers.get(&game_id) else {
+            return;
+        };
         let mut snoozed = *timer;
         snoozed.snooze(Timestamp::now(), extra);
         match self.repo.set_timer_alarm(game_id, snoozed.alarm_minutes) {
@@ -608,7 +665,9 @@ impl GameTrackerApp {
 
     /// Remembers how a new session was logged, so the next one starts the same way.
     fn remember_log_timing(&mut self, timing: Option<LogTiming>) {
-        let Some(timing) = timing.filter(|t| *t != self.log_timing) else { return };
+        let Some(timing) = timing.filter(|t| *t != self.log_timing) else {
+            return;
+        };
         self.log_timing = timing;
         if let Err(e) = self.repo.set_setting(LOG_TIMING_SETTING, timing.as_str()) {
             self.error(format!("Could not save settings: {e}"));
@@ -649,7 +708,8 @@ impl GameTrackerApp {
             return;
         };
         let title = game.title.clone();
-        let planned = crate::game_listing::format_playtime(u64::from(timer.alarm_minutes.unwrap_or(0)));
+        let planned =
+            crate::game_listing::format_playtime(u64::from(timer.alarm_minutes.unwrap_or(0)));
         let mut choice = None;
         egui::Window::new("⏰ Time's up")
             .collapsible(false)
@@ -657,16 +717,26 @@ impl GameTrackerApp {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(format!("You planned {planned} of \"{title}\"."));
-                ui.weak(format!("Timer: {}", sessions::format_elapsed(timer.started, Timestamp::now())));
+                ui.weak(format!(
+                    "Timer: {}",
+                    sessions::format_elapsed(timer.started, Timestamp::now())
+                ));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button(egui::RichText::new("Stop & log").strong()).clicked() {
+                    if ui
+                        .button(egui::RichText::new("Stop & log").strong())
+                        .clicked()
+                    {
                         choice = Some(0);
                     }
                     if ui.button("15 more minutes").clicked() {
                         choice = Some(1);
                     }
-                    if ui.button("Keep playing").on_hover_text("The timer keeps running, without another reminder").clicked() {
+                    if ui
+                        .button("Keep playing")
+                        .on_hover_text("The timer keeps running, without another reminder")
+                        .clicked()
+                    {
                         choice = Some(2);
                     }
                 });
@@ -686,25 +756,37 @@ impl GameTrackerApp {
     }
 
     fn set_timer_on_launch(&mut self, enabled: bool) {
-        match self.repo.set_setting(LAUNCH_TIMER_SETTING, if enabled { "true" } else { "false" }) {
+        match self
+            .repo
+            .set_setting(LAUNCH_TIMER_SETTING, if enabled { "true" } else { "false" })
+        {
             Ok(()) => self.timer_on_launch = enabled,
             Err(e) => self.error(format!("Could not save settings: {e}")),
         }
     }
 
     fn set_timer_enabled(&mut self, enabled: bool) {
-        match self.repo.set_setting(TIMER_SETTING, if enabled { "true" } else { "false" }) {
+        match self
+            .repo
+            .set_setting(TIMER_SETTING, if enabled { "true" } else { "false" })
+        {
             Ok(()) => self.timer_enabled = enabled,
             Err(e) => self.error(format!("Could not save settings: {e}")),
         }
     }
 
     fn info(&mut self, message: impl Into<String>) {
-        self.status = Some(Status { message: message.into(), is_error: false });
+        self.status = Some(Status {
+            message: message.into(),
+            is_error: false,
+        });
     }
 
     fn error(&mut self, message: impl Into<String>) {
-        self.status = Some(Status { message: message.into(), is_error: true });
+        self.status = Some(Status {
+            message: message.into(),
+            is_error: true,
+        });
     }
 
     /// True if the draft differs from the saved game.
@@ -762,7 +844,9 @@ impl GameTrackerApp {
     /// Sets (or clears) a game's play status and saves it right away, without
     /// going through the edit form.
     fn set_status(&mut self, id: GameId, status: Option<PlayStatus>) {
-        let Some(mut game) = self.games.get(&id).cloned() else { return };
+        let Some(mut game) = self.games.get(&id).cloned() else {
+            return;
+        };
         game.set_status(status, Self::today());
         match self.repo.save_game(&mut game, Some(id)) {
             Ok(_) => {
@@ -779,12 +863,17 @@ impl GameTrackerApp {
 
     /// Hides a game from the library list, or shows it again.
     fn set_hidden(&mut self, id: GameId, hidden: bool) {
-        let Some(mut game) = self.games.get(&id).cloned() else { return };
+        let Some(mut game) = self.games.get(&id).cloned() else {
+            return;
+        };
         game.set_hidden(hidden);
         match self.repo.save_game(&mut game, Some(id)) {
             Ok(_) => {
                 self.info(if hidden {
-                    format!("Hid \"{}\". Tick \"Show hidden\" under the search box to see it again.", game.title)
+                    format!(
+                        "Hid \"{}\". Tick \"Show hidden\" under the search box to see it again.",
+                        game.title
+                    )
                 } else {
                     format!("\"{}\" is shown in the library again.", game.title)
                 });
@@ -819,7 +908,9 @@ impl GameTrackerApp {
     }
 
     fn play(&mut self, id: GameId) {
-        let Some(game) = self.games.get(&id) else { return };
+        let Some(game) = self.games.get(&id) else {
+            return;
+        };
         let title = game.title.clone();
         match game.launch_command().map(launch::launch) {
             Some(Ok(())) if self.timer_on_launch && !self.timers.contains_key(&id) => {
@@ -832,25 +923,32 @@ impl GameTrackerApp {
                             "Launched \"{title}\" and started its timer. Stop the timer when you're done to log the session."
                         ));
                     }
-                    Err(e) => self.error(format!("Launched \"{title}\", but could not start the timer: {e}")),
+                    Err(e) => self.error(format!(
+                        "Launched \"{title}\", but could not start the timer: {e}"
+                    )),
                 }
             }
-            Some(Ok(())) => {
-                self.info(format!("Launched \"{title}\". Have fun, and log the session when you're done!"))
-            }
+            Some(Ok(())) => self.info(format!(
+                "Launched \"{title}\". Have fun, and log the session when you're done!"
+            )),
             Some(Err(e)) => self.error(format!("Could not launch \"{title}\": {e}")),
             None => self.error(format!("\"{title}\" has no launch command.")),
         }
     }
 
     fn add_games(&mut self) {
-        let titles =
-            library::parse_bulk_titles(&self.add_form.text, self.games.values().map(|g| g.title.as_str()));
+        let titles = library::parse_bulk_titles(
+            &self.add_form.text,
+            self.games.values().map(|g| g.title.as_str()),
+        );
         if titles.new.is_empty() {
             return;
         }
-        let mut new_games: Vec<GameListing> =
-            titles.new.into_iter().map(GameListing::from_title).collect();
+        let mut new_games: Vec<GameListing> = titles
+            .new
+            .into_iter()
+            .map(GameListing::from_title)
+            .collect();
         match self.repo.add_games(&mut new_games) {
             Ok(ids) => {
                 let mut message = match ids.len() {
@@ -858,7 +956,10 @@ impl GameTrackerApp {
                     n => format!("Added {n} games."),
                 };
                 if !titles.duplicates.is_empty() {
-                    message += &format!(" Skipped {} already in the library.", titles.duplicates.len());
+                    message += &format!(
+                        " Skipped {} already in the library.",
+                        titles.duplicates.len()
+                    );
                 }
                 if let [only] = ids[..] {
                     self.request(PendingAction::Select(Some(only)));
@@ -874,7 +975,9 @@ impl GameTrackerApp {
 
     /// Shows the import wizard and saves what it returns, all in one transaction.
     fn import_window(&mut self, ctx: &egui::Context) {
-        let Some(mut new_games) = import_view::import_window(ctx, &mut self.import_wizard, &self.games) else {
+        let Some(mut new_games) =
+            import_view::import_window(ctx, &mut self.import_wizard, &self.games)
+        else {
             return;
         };
         match self.repo.add_games(&mut new_games) {
@@ -1076,7 +1179,9 @@ impl GameTrackerApp {
             .and_then(|f| f.picker.as_ref())
             .filter(|p| p.choice.is_none())
             .map(|p| self.picker_options(&p.query));
-        let Some(form) = &mut self.log_form else { return };
+        let Some(form) = &mut self.log_form else {
+            return;
+        };
         let timing = form.timing;
         match session_view::log_dialog(
             ctx,
@@ -1324,7 +1429,12 @@ impl GameTrackerApp {
                 .sessions
                 .values()
                 .flatten()
-                .filter_map(|s| Some(LogEntry { session: s, title: self.games.get(&s.game_id)?.title.as_str() }))
+                .filter_map(|s| {
+                    Some(LogEntry {
+                        session: s,
+                        title: self.games.get(&s.game_id)?.title.as_str(),
+                    })
+                })
                 .collect();
             entries.sort_by(|a, b| sessions::newest_first(a.session, b.session));
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1342,8 +1452,12 @@ impl GameTrackerApp {
                 self.page = Page::Library;
                 self.request(PendingAction::Select(Some(id)));
             }
-            Some(PageAction::Edit(game_id, session_id)) => self.open_session_editor(game_id, session_id),
-            Some(PageAction::Delete(game_id, session_id)) => self.delete_session(game_id, session_id),
+            Some(PageAction::Edit(game_id, session_id)) => {
+                self.open_session_editor(game_id, session_id)
+            }
+            Some(PageAction::Delete(game_id, session_id)) => {
+                self.delete_session(game_id, session_id)
+            }
             None => {}
         }
     }
@@ -1360,19 +1474,33 @@ impl GameTrackerApp {
                 steam_available: crate::import::find_steam().is_some(),
             };
             egui::ScrollArea::vertical().show(ui, |ui| {
-                action = achievements_view::achievements_page(ui, &mut self.achievements_page, &data);
+                action =
+                    achievements_view::achievements_page(ui, &mut self.achievements_page, &data);
             });
         });
         let Some(action) = action else { return };
         match action {
             AchievementAction::CheckSteam => self.check_steam_achievements(),
             AchievementAction::SetUnlocked(id, done) => {
-                let Some(mut a) = self.achievements.values().flatten().find(|a| a.id == Some(id)).cloned() else {
+                let Some(mut a) = self
+                    .achievements
+                    .values()
+                    .flatten()
+                    .find(|a| a.id == Some(id))
+                    .cloned()
+                else {
                     return;
                 };
                 a.unlocked_on = done.then(Self::today);
                 let title = a.title.clone();
-                self.save_achievement(a, if done { format!("Done: \"{title}\". Nice!") } else { format!("Reopened \"{title}\".") });
+                self.save_achievement(
+                    a,
+                    if done {
+                        format!("Done: \"{title}\". Nice!")
+                    } else {
+                        format!("Reopened \"{title}\".")
+                    },
+                );
             }
             AchievementAction::AddGoal(a) => {
                 let message = format!("Added the goal \"{}\".", a.title);
@@ -1389,7 +1517,9 @@ impl GameTrackerApp {
                 Err(e) => self.error(format!("Could not delete the goal: {e}")),
             },
             AchievementAction::Focus(id) => {
-                if !self.achievement_focus.contains(&id) && self.achievement_focus.len() < achievements_view::MAX_FOCUS {
+                if !self.achievement_focus.contains(&id)
+                    && self.achievement_focus.len() < achievements_view::MAX_FOCUS
+                {
                     self.achievement_focus.push(id);
                     self.achievements_page.selected_game = Some(id);
                     self.save_achievement_focus();
@@ -1422,7 +1552,12 @@ impl GameTrackerApp {
     }
 
     fn save_achievement_focus(&mut self) {
-        let value = self.achievement_focus.iter().map(GameId::to_string).collect::<Vec<_>>().join(",");
+        let value = self
+            .achievement_focus
+            .iter()
+            .map(GameId::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         if let Err(e) = self.repo.set_setting(ACHIEVEMENT_FOCUS_SETTING, &value) {
             self.error(format!("Could not save settings: {e}"));
         }
@@ -1435,17 +1570,24 @@ impl GameTrackerApp {
             self.error("No Steam install found on this PC.");
             return;
         };
-        let steam_games: Vec<(GameId, u32)> =
-            self.games.iter().filter_map(|(id, g)| Some((*id, g.steam_app_id()?))).collect();
+        let steam_games: Vec<(GameId, u32)> = self
+            .games
+            .iter()
+            .filter_map(|(id, g)| Some((*id, g.steam_app_id()?)))
+            .collect();
         if steam_games.is_empty() {
-            self.error("None of your games has a Steam app id. Import them from Steam first (📥 Import).");
+            self.error(
+                "None of your games has a Steam app id. Import them from Steam first (📥 Import).",
+            );
             return;
         }
         let mut found = Vec::new();
         let mut problems = Vec::new();
         for (game_id, app_id) in &steam_games {
             match achievements::read_steam_achievements(&steam, *app_id) {
-                Ok(Some(list)) if !list.is_empty() => found.push((*game_id, achievements::steam_rows(*game_id, &list))),
+                Ok(Some(list)) if !list.is_empty() => {
+                    found.push((*game_id, achievements::steam_rows(*game_id, &list)))
+                }
                 Ok(_) => {}
                 Err(e) => problems.push(e),
             }
@@ -1527,7 +1669,11 @@ impl GameTrackerApp {
                     }
 
                     ui.add_space(12.0);
-                    let list = self.sessions.get(&id).map(Vec::as_slice).unwrap_or_default();
+                    let list = self
+                        .sessions
+                        .get(&id)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
                     match session_view::session_history(
                         ui,
                         list,
@@ -1537,7 +1683,9 @@ impl GameTrackerApp {
                         Some(HistoryAction::Edit(session_id)) => {
                             self.open_session_editor(id, session_id)
                         }
-                        Some(HistoryAction::Delete(session_id)) => self.delete_session(id, session_id),
+                        Some(HistoryAction::Delete(session_id)) => {
+                            self.delete_session(id, session_id)
+                        }
                         None => {}
                     }
                 }
@@ -1616,8 +1764,13 @@ impl GameTrackerApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Permanently delete \"{title}\" and all of its details?"));
-                let logged = self.selected_game.and_then(|id| self.stats.get(&id)).map_or(0, |s| s.count);
+                ui.label(format!(
+                    "Permanently delete \"{title}\" and all of its details?"
+                ));
+                let logged = self
+                    .selected_game
+                    .and_then(|id| self.stats.get(&id))
+                    .map_or(0, |s| s.count);
                 if logged > 0 {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,

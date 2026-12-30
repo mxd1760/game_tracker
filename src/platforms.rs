@@ -34,7 +34,10 @@ impl Platforms {
     /// what new platforms default to.
     pub fn is_launchable(&self, game: &GameListing) -> bool {
         game.platforms.is_empty()
-            || game.platforms.iter().any(|name| self.find(name).is_none_or(|p| p.launchable))
+            || game
+                .platforms
+                .iter()
+                .any(|name| self.find(name).is_none_or(|p| p.launchable))
     }
 
     /// Platform names the game isn't on yet, for suggestions while typing.
@@ -53,9 +56,21 @@ mod tests {
 
     fn catalog() -> Platforms {
         Platforms(vec![
-            Platform { id: 1, name: "Steam".into(), launchable: true },
-            Platform { id: 2, name: "Switch".into(), launchable: false },
-            Platform { id: 3, name: "Switch 2".into(), launchable: false },
+            Platform {
+                id: 1,
+                name: "Steam".into(),
+                launchable: true,
+            },
+            Platform {
+                id: 2,
+                name: "Switch".into(),
+                launchable: false,
+            },
+            Platform {
+                id: 3,
+                name: "Switch 2".into(),
+                launchable: false,
+            },
         ])
     }
 
@@ -69,18 +84,36 @@ mod tests {
     #[test]
     fn launchable_unless_every_platform_says_no() {
         let c = catalog();
-        assert!(c.is_launchable(&game_on(&[])), "no platform: nothing says otherwise");
+        assert!(
+            c.is_launchable(&game_on(&[])),
+            "no platform: nothing says otherwise"
+        );
         assert!(c.is_launchable(&game_on(&["Steam"])));
-        assert!(!c.is_launchable(&game_on(&["switch"])), "names match ignoring case");
-        assert!(c.is_launchable(&game_on(&["Switch", "Steam"])), "owned on both");
-        assert!(c.is_launchable(&game_on(&["Brand new"])), "new platforms default to launchable");
+        assert!(
+            !c.is_launchable(&game_on(&["switch"])),
+            "names match ignoring case"
+        );
+        assert!(
+            c.is_launchable(&game_on(&["Switch", "Steam"])),
+            "owned on both"
+        );
+        assert!(
+            c.is_launchable(&game_on(&["Brand new"])),
+            "new platforms default to launchable"
+        );
     }
 
     #[test]
     fn suggestions_skip_platforms_the_game_has() {
         let c = catalog();
-        assert_eq!(c.available(&game_on(&[])), vec!["Steam", "Switch", "Switch 2"]);
-        assert_eq!(c.available(&game_on(&["SWITCH"])), vec!["Steam", "Switch 2"]);
+        assert_eq!(
+            c.available(&game_on(&[])),
+            vec!["Steam", "Switch", "Switch 2"]
+        );
+        assert_eq!(
+            c.available(&game_on(&["SWITCH"])),
+            vec!["Steam", "Switch 2"]
+        );
         assert_eq!(c.find(" switch 2 ").map(|p| p.id), Some(3));
     }
 }

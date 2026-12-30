@@ -14,9 +14,9 @@ mod import;
 mod import_view;
 mod launch;
 mod library;
-mod play_status;
 mod platform_view;
 mod platforms;
+mod play_status;
 mod session_view;
 mod sessions;
 mod suggest_view;
@@ -67,7 +67,10 @@ fn database_path() -> Result<PathBuf, String> {
         .ok_or("Could not determine an application data folder.")?;
     let path = dirs.data_dir().join(DB_FILE);
     adopt_legacy_database(Path::new(DB_FILE), &path).map_err(|e| {
-        format!("Could not copy the existing {DB_FILE} to {}:\n\n{e}", path.display())
+        format!(
+            "Could not copy the existing {DB_FILE} to {}:\n\n{e}",
+            path.display()
+        )
     })?;
     Ok(path)
 }

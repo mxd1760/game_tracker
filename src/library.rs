@@ -49,7 +49,10 @@ impl SortOrder {
 
     /// Reads a saved [`SortOrder::key`]; unknown names give the default.
     pub fn parse(key: &str) -> Self {
-        Self::ALL.into_iter().find(|s| s.key() == key).unwrap_or_default()
+        Self::ALL
+            .into_iter()
+            .find(|s| s.key() == key)
+            .unwrap_or_default()
     }
 }
 
@@ -87,7 +90,10 @@ impl GroupBy {
 
     /// Reads a saved [`GroupBy::key`]; unknown names give the default.
     pub fn parse(key: &str) -> Self {
-        Self::ALL.into_iter().find(|g| g.key() == key).unwrap_or_default()
+        Self::ALL
+            .into_iter()
+            .find(|g| g.key() == key)
+            .unwrap_or_default()
     }
 }
 
@@ -130,11 +136,19 @@ pub fn group_games(
                 };
                 match status {
                     Some(s) => (rank, format!("status:{}", s.key()), s.icon_label()),
-                    None => (rank, "status:started".into(), "Started (no status set)".into()),
+                    None => (
+                        rank,
+                        "status:started".into(),
+                        "Started (no status set)".into(),
+                    ),
                 }
             }
             GroupBy::Rating => match game.rating() {
-                Some(r) => (MAX_RATING.saturating_sub(r), format!("rating:{r}"), format!("★ {r} / {MAX_RATING}")),
+                Some(r) => (
+                    MAX_RATING.saturating_sub(r),
+                    format!("rating:{r}"),
+                    format!("★ {r} / {MAX_RATING}"),
+                ),
                 None => (u8::MAX, "rating:none".into(), "Not rated".into()),
             },
         }
@@ -144,7 +158,14 @@ pub fn group_games(
         let (rank, key, label) = group_of(id);
         match groups.iter_mut().find(|(_, g)| g.key == key) {
             Some((_, group)) => group.ids.push(*id),
-            None => groups.push((rank, ListGroup { key, label, ids: vec![*id] })),
+            None => groups.push((
+                rank,
+                ListGroup {
+                    key,
+                    label,
+                    ids: vec![*id],
+                },
+            )),
         }
     }
     groups.sort_by_key(|(rank, _)| *rank);
@@ -232,7 +253,10 @@ pub fn tags_by_use(games: &HashMap<GameId, GameListing>) -> Vec<String> {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for id in ids {
         for tag in games[id].tags() {
-            match counts.iter_mut().find(|(t, _)| t.to_lowercase() == tag.to_lowercase()) {
+            match counts
+                .iter_mut()
+                .find(|(t, _)| t.to_lowercase() == tag.to_lowercase())
+            {
                 Some((_, n)) => *n += 1,
                 None => counts.push((tag.to_owned(), 1)),
             }
@@ -247,8 +271,10 @@ pub fn tags_by_use(games: &HashMap<GameId, GameListing>) -> Vec<String> {
 /// a word starting with it, then names containing it anywhere. Ignores case.
 /// An empty query matches everything.
 pub fn rank_matches<'a>(names: &[&'a str], query: &str) -> Vec<&'a str> {
-    let mut ranked: Vec<(u8, &str)> =
-        names.iter().filter_map(|n| match_rank(n, query).map(|r| (r, *n))).collect();
+    let mut ranked: Vec<(u8, &str)> = names
+        .iter()
+        .filter_map(|n| match_rank(n, query).map(|r| (r, *n)))
+        .collect();
     ranked.sort_by_key(|(r, _)| *r); // stable: keeps the given order within a rank
     ranked.into_iter().map(|(_, n)| n).collect()
 }
@@ -260,7 +286,10 @@ pub fn match_rank(name: &str, query: &str) -> Option<u8> {
     let name = name.to_lowercase();
     if name.starts_with(&query) {
         Some(0)
-    } else if name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&query)) {
+    } else if name
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.starts_with(&query))
+    {
         Some(1)
     } else if name.contains(&query) {
         Some(2)
@@ -325,7 +354,11 @@ pub fn partial_term(expression: &str) -> Option<PartialTerm> {
 /// Replaces the partial term with the full `name` (quoted if it has spaces),
 /// followed by a space ready for the next term.
 pub fn complete_term(expression: &str, term: &PartialTerm, name: &str) -> String {
-    let name = if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.to_owned() };
+    let name = if name.contains(char::is_whitespace) {
+        format!("\"{name}\"")
+    } else {
+        name.to_owned()
+    };
     format!("{}{}{name} ", &expression[..term.start], term.kind.prefix())
 }
 
@@ -355,7 +388,11 @@ pub fn sort_games(
             ids.sort_by_cached_key(|id| (Reverse(games[id].rating()), title(id), *id))
         }
         SortOrder::Playtime => ids.sort_by_cached_key(|id| {
-            (Reverse(total_playtime(&games[id], &stats_of(id))), title(id), *id)
+            (
+                Reverse(total_playtime(&games[id], &stats_of(id))),
+                title(id),
+                *id,
+            )
         }),
         SortOrder::RecentlyPlayed => {
             ids.sort_by_cached_key(|id| (Reverse(stats_of(id).last_played), title(id), *id))
@@ -407,7 +444,9 @@ pub fn search_games(
 /// surrounding spaces).
 pub fn has_title(games: &HashMap<GameId, GameListing>, title: &str) -> bool {
     let title = title.trim().to_lowercase();
-    games.values().any(|g| g.title.trim().to_lowercase() == title)
+    games
+        .values()
+        .any(|g| g.title.trim().to_lowercase() == title)
 }
 
 /// The result of reading a pasted list of titles.
@@ -421,8 +460,14 @@ pub struct BulkTitles {
 
 /// Splits `text` into one title per non-blank line, trimmed. A title already in
 /// `existing` (ignoring case) or repeated in `text` is reported as a duplicate.
-pub fn parse_bulk_titles<'a>(text: &str, existing: impl IntoIterator<Item = &'a str>) -> BulkTitles {
-    let mut seen: HashSet<String> = existing.into_iter().map(|t| t.trim().to_lowercase()).collect();
+pub fn parse_bulk_titles<'a>(
+    text: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> BulkTitles {
+    let mut seen: HashSet<String> = existing
+        .into_iter()
+        .map(|t| t.trim().to_lowercase())
+        .collect();
     let mut result = BulkTitles::default();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if seen.insert(line.to_lowercase()) {
@@ -468,11 +513,22 @@ mod tests {
         use jiff::civil::date;
         let mut lib = library();
         let today = date(2026, 12, 12);
-        lib.get_mut(&1).unwrap().set_status(Some(PlayStatus::Completed), today); // Portal 2
-        lib.get_mut(&4).unwrap().set_status(Some(PlayStatus::Playing), today); // Celeste
+        lib.get_mut(&1)
+            .unwrap()
+            .set_status(Some(PlayStatus::Completed), today); // Portal 2
+        lib.get_mut(&4)
+            .unwrap()
+            .set_status(Some(PlayStatus::Playing), today); // Celeste
         lib.insert(5, game("Tunic", &[], None, None));
         // Hades: no status, a logged session. portal: no status, earlier playtime. Tunic: nothing.
-        let stats = HashMap::from([(2, SessionStats { count: 1, minutes: 30, last_played: Some(today) })]);
+        let stats = HashMap::from([(
+            2,
+            SessionStats {
+                count: 1,
+                minutes: 30,
+                last_played: Some(today),
+            },
+        )]);
         let sorted = filter_and_sort(&lib, &stats, "", SortOrder::Title); // Celeste, Hades, portal, Portal 2, Tunic
         let summary = |by| {
             group_games(&sorted, &lib, &stats, by)
@@ -492,7 +548,11 @@ mod tests {
         );
         assert_eq!(
             summary(GroupBy::Rating),
-            vec![("rating:10".into(), vec![2]), ("rating:9".into(), vec![4, 1]), ("rating:none".into(), vec![3, 5])]
+            vec![
+                ("rating:10".into(), vec![2]),
+                ("rating:9".into(), vec![4, 1]),
+                ("rating:none".into(), vec![3, 5])
+            ]
         );
     }
 
@@ -504,21 +564,45 @@ mod tests {
         for by in GroupBy::ALL {
             assert_eq!(GroupBy::parse(by.key()), by);
         }
-        assert_eq!(GroupBy::parse("platform"), GroupBy::None, "unknown names fall back");
+        assert_eq!(
+            GroupBy::parse("platform"),
+            GroupBy::None,
+            "unknown names fall back"
+        );
     }
 
     #[test]
     fn empty_filter_lists_everything_by_title() {
-        assert_eq!(filter_and_sort(&library(), &HashMap::new(), "  ", SortOrder::Title), vec![4, 2, 3, 1]);
+        assert_eq!(
+            filter_and_sort(&library(), &HashMap::new(), "  ", SortOrder::Title),
+            vec![4, 2, 3, 1]
+        );
     }
 
     #[test]
     fn terms_are_anded_and_alternatives_ored() {
         let lib = library();
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "PORTAL", SortOrder::Title), vec![3, 1]);
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "portal tag:coop", SortOrder::Title), vec![1]);
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "tag:rogue | celeste", SortOrder::Title), vec![4, 2]);
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "tag:nothing", SortOrder::Title), Vec::<GameId>::new());
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "PORTAL", SortOrder::Title),
+            vec![3, 1]
+        );
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "portal tag:coop", SortOrder::Title),
+            vec![1]
+        );
+        assert_eq!(
+            filter_and_sort(
+                &lib,
+                &HashMap::new(),
+                "tag:rogue | celeste",
+                SortOrder::Title
+            ),
+            vec![4, 2]
+        );
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "tag:nothing", SortOrder::Title),
+            Vec::<GameId>::new()
+        );
     }
 
     #[test]
@@ -528,29 +612,65 @@ mod tests {
         lib.get_mut(&4).unwrap().platforms = vec!["Switch 2".into(), "Steam".into()];
         let search = |q: &str| filter_and_sort(&lib, &HashMap::new(), q, SortOrder::Title);
         assert_eq!(search("platform:steam"), vec![4, 1]);
-        assert_eq!(search("platform:switch"), Vec::<GameId>::new(), "exact, not substring");
+        assert_eq!(
+            search("platform:switch"),
+            Vec::<GameId>::new(),
+            "exact, not substring"
+        );
         assert_eq!(search("platform:\"SWITCH 2\" | hades"), vec![4, 2]);
         assert_eq!(search(&platform_term("Switch 2")), vec![4]);
         assert_eq!(platform_term("Steam"), "platform:Steam");
-        assert_eq!(search("\"portal 2\""), vec![1], "quotes work for titles too");
+        assert_eq!(
+            search("\"portal 2\""),
+            vec![1],
+            "quotes work for titles too"
+        );
     }
 
     #[test]
     fn tags_are_ranked_by_use() {
         let mut lib = library();
-        lib.insert(5, game("Hollow Knight", &["Platformer", "metroidvania"], None, None));
+        lib.insert(
+            5,
+            game("Hollow Knight", &["Platformer", "metroidvania"], None, None),
+        );
         // Celeste (4) has "platformer"; Hollow Knight's "Platformer" is the same tag.
         assert_eq!(
             tags_by_use(&lib),
-            vec!["platformer", "puzzle", "action", "coop", "metroidvania", "roguelike"]
+            vec![
+                "platformer",
+                "puzzle",
+                "action",
+                "coop",
+                "metroidvania",
+                "roguelike"
+            ]
         );
     }
 
     #[test]
     fn matches_rank_prefix_then_word_then_substring() {
-        let names = ["co-op", "platformer", "puzzle platformer", "space", "Pixel art"];
-        assert_eq!(rank_matches(&names, "p"), vec!["platformer", "puzzle platformer", "Pixel art", "co-op", "space"]);
-        assert_eq!(rank_matches(&names, "PLAT"), vec!["platformer", "puzzle platformer"]);
+        let names = [
+            "co-op",
+            "platformer",
+            "puzzle platformer",
+            "space",
+            "Pixel art",
+        ];
+        assert_eq!(
+            rank_matches(&names, "p"),
+            vec![
+                "platformer",
+                "puzzle platformer",
+                "Pixel art",
+                "co-op",
+                "space"
+            ]
+        );
+        assert_eq!(
+            rank_matches(&names, "PLAT"),
+            vec!["platformer", "puzzle platformer"]
+        );
         assert_eq!(rank_matches(&names, "art"), vec!["Pixel art"]);
         assert_eq!(rank_matches(&names, ""), names.to_vec());
         assert!(rank_matches(&names, "zzz").is_empty());
@@ -559,12 +679,21 @@ mod tests {
     #[test]
     fn search_terms_can_be_completed() {
         let t = partial_term("portal tag:pl").unwrap();
-        assert_eq!((t.kind, t.start, t.typed.as_str()), (TermKind::Tag, 7, "pl"));
-        assert_eq!(complete_term("portal tag:pl", &t, "platformer"), "portal tag:platformer ");
+        assert_eq!(
+            (t.kind, t.start, t.typed.as_str()),
+            (TermKind::Tag, 7, "pl")
+        );
+        assert_eq!(
+            complete_term("portal tag:pl", &t, "platformer"),
+            "portal tag:platformer "
+        );
 
         let t = partial_term("hades|Platform:\"switch").unwrap();
         assert_eq!((t.kind, t.typed.as_str()), (TermKind::Platform, "switch"));
-        assert_eq!(complete_term("hades|Platform:\"switch", &t, "Switch 2"), "hades|platform:\"Switch 2\" ");
+        assert_eq!(
+            complete_term("hades|Platform:\"switch", &t, "Switch 2"),
+            "hades|platform:\"Switch 2\" "
+        );
         assert_eq!(partial_term("tag:").map(|t| t.typed), Some(String::new()));
 
         assert_eq!(partial_term("tag:rpg "), None, "finished");
@@ -575,24 +704,52 @@ mod tests {
     #[test]
     fn a_game_matching_several_alternatives_appears_once() {
         let lib = library();
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "portal | tag:puzzle | 2", SortOrder::Title), vec![3, 1]);
+        assert_eq!(
+            filter_and_sort(
+                &lib,
+                &HashMap::new(),
+                "portal | tag:puzzle | 2",
+                SortOrder::Title
+            ),
+            vec![3, 1]
+        );
     }
 
     #[test]
     fn games_sharing_a_title_are_not_dropped() {
         let mut lib = library();
         lib.insert(5, game("Hades", &[], None, None));
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "hades | tag:action", SortOrder::Title), vec![2, 5]);
+        assert_eq!(
+            filter_and_sort(
+                &lib,
+                &HashMap::new(),
+                "hades | tag:action",
+                SortOrder::Title
+            ),
+            vec![2, 5]
+        );
     }
 
     #[test]
     fn sort_orders() {
         let lib = library();
         // Highest first, missing values last, ties broken by title.
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "", SortOrder::Rating), vec![2, 4, 1, 3]);
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "", SortOrder::Playtime), vec![4, 1, 3, 2]);
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "", SortOrder::RecentlyAdded), vec![4, 3, 2, 1]);
-        assert_eq!(filter_and_sort(&lib, &HashMap::new(), "", SortOrder::RecentlyPlayed), vec![4, 2, 3, 1]);
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "", SortOrder::Rating),
+            vec![2, 4, 1, 3]
+        );
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "", SortOrder::Playtime),
+            vec![4, 1, 3, 2]
+        );
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "", SortOrder::RecentlyAdded),
+            vec![4, 3, 2, 1]
+        );
+        assert_eq!(
+            filter_and_sort(&lib, &HashMap::new(), "", SortOrder::RecentlyPlayed),
+            vec![4, 2, 3, 1]
+        );
     }
 
     #[test]
@@ -600,11 +757,18 @@ mod tests {
         use crate::sessions::SessionStats;
         use jiff::civil::date;
         let lib = library();
-        let played = |d| SessionStats { count: 1, minutes: 10, last_played: Some(date(2026, 11, d)) };
+        let played = |d| SessionStats {
+            count: 1,
+            minutes: 10,
+            last_played: Some(date(2026, 11, d)),
+        };
         let stats = HashMap::from([(1, played(5)), (3, played(20))]);
         assert_eq!(recently_relevant_games(&lib, &stats, 10), vec![3, 1, 4, 2]);
         assert_eq!(recently_relevant_games(&lib, &stats, 2), vec![3, 1]);
-        assert_eq!(recently_relevant_games(&lib, &HashMap::new(), 10), vec![4, 3, 2, 1]);
+        assert_eq!(
+            recently_relevant_games(&lib, &HashMap::new(), 10),
+            vec![4, 3, 2, 1]
+        );
     }
 
     #[test]
@@ -613,21 +777,46 @@ mod tests {
         use jiff::civil::date;
         let mut lib = library();
         let today = date(2026, 12, 12);
-        lib.get_mut(&1).unwrap().set_status(Some(PlayStatus::Paused), today); // Portal 2
-        lib.get_mut(&4).unwrap().set_status(Some(PlayStatus::Playing), today); // Celeste
+        lib.get_mut(&1)
+            .unwrap()
+            .set_status(Some(PlayStatus::Paused), today); // Portal 2
+        lib.get_mut(&4)
+            .unwrap()
+            .set_status(Some(PlayStatus::Playing), today); // Celeste
         // Hades: no status, but a logged session. portal: no status, 200 min earlier playtime.
-        let stats = HashMap::from([(2, SessionStats { count: 1, minutes: 30, last_played: Some(today) })]);
+        let stats = HashMap::from([(
+            2,
+            SessionStats {
+                count: 1,
+                minutes: 30,
+                last_played: Some(today),
+            },
+        )]);
         let search = |q: &str| filter_and_sort(&lib, &stats, q, SortOrder::Title);
         assert_eq!(search("status:paused"), vec![1]);
         assert_eq!(search("STATUS:Playing | status:paused"), vec![4, 1]);
-        assert_eq!(search("status:started"), vec![2, 3], "guessed from sessions or playtime");
-        assert_eq!(search("status:p"), Vec::<GameId>::new(), "exact, not prefix");
+        assert_eq!(
+            search("status:started"),
+            vec![2, 3],
+            "guessed from sessions or playtime"
+        );
+        assert_eq!(
+            search("status:p"),
+            Vec::<GameId>::new(),
+            "exact, not prefix"
+        );
 
         lib.insert(5, game("Outer Wilds", &[], None, None));
         let search = |q: &str| filter_and_sort(&lib, &stats, q, SortOrder::Title);
         assert_eq!(search("status:unplayed"), vec![5]);
-        lib.get_mut(&5).unwrap().set_status(Some(PlayStatus::Unplayed), today);
-        assert_eq!(filter_and_sort(&lib, &stats, "status:unplayed", SortOrder::Title), vec![5], "set or guessed");
+        lib.get_mut(&5)
+            .unwrap()
+            .set_status(Some(PlayStatus::Unplayed), today);
+        assert_eq!(
+            filter_and_sort(&lib, &stats, "status:unplayed", SortOrder::Title),
+            vec![5],
+            "set or guessed"
+        );
 
         let t = partial_term("status:pa").unwrap();
         assert_eq!((t.kind, t.typed.as_str()), (TermKind::Status, "pa"));
@@ -640,10 +829,20 @@ mod tests {
         use jiff::civil::date;
         let mut lib = library();
         let today = date(2026, 12, 12);
-        lib.get_mut(&2).unwrap().set_status(Some(PlayStatus::Playing), today);
-        lib.get_mut(&3).unwrap().set_status(Some(PlayStatus::Completed), today);
-        lib.get_mut(&1).unwrap().set_status(Some(PlayStatus::Paused), today);
-        let played = |d| SessionStats { count: 1, minutes: 10, last_played: Some(date(2026, 11, d)) };
+        lib.get_mut(&2)
+            .unwrap()
+            .set_status(Some(PlayStatus::Playing), today);
+        lib.get_mut(&3)
+            .unwrap()
+            .set_status(Some(PlayStatus::Completed), today);
+        lib.get_mut(&1)
+            .unwrap()
+            .set_status(Some(PlayStatus::Paused), today);
+        let played = |d| SessionStats {
+            count: 1,
+            minutes: 10,
+            last_played: Some(date(2026, 11, d)),
+        };
         let stats = HashMap::from([(1, played(5)), (3, played(20))]);
         // Hades (Playing), then Portal 2 (played) and Celeste (newest unplayed), then portal (Completed).
         assert_eq!(recently_relevant_games(&lib, &stats, 10), vec![2, 1, 4, 3]);
@@ -664,13 +863,33 @@ mod tests {
         let lib = library();
         let stats = HashMap::from([
             // Hades: no manual playtime, 700 logged minutes, played most recently.
-            (2, SessionStats { count: 3, minutes: 700, last_played: Some(date(2026, 12, 1)) }),
+            (
+                2,
+                SessionStats {
+                    count: 3,
+                    minutes: 700,
+                    last_played: Some(date(2026, 12, 1)),
+                },
+            ),
             // portal: 200 manual + 450 logged = 650.
-            (3, SessionStats { count: 1, minutes: 450, last_played: Some(date(2026, 11, 2)) }),
+            (
+                3,
+                SessionStats {
+                    count: 1,
+                    minutes: 450,
+                    last_played: Some(date(2026, 11, 2)),
+                },
+            ),
         ]);
-        assert_eq!(filter_and_sort(&lib, &stats, "", SortOrder::Playtime), vec![4, 2, 3, 1]);
+        assert_eq!(
+            filter_and_sort(&lib, &stats, "", SortOrder::Playtime),
+            vec![4, 2, 3, 1]
+        );
         // Never-played games go last, by title.
-        assert_eq!(filter_and_sort(&lib, &stats, "", SortOrder::RecentlyPlayed), vec![2, 3, 4, 1]);
+        assert_eq!(
+            filter_and_sort(&lib, &stats, "", SortOrder::RecentlyPlayed),
+            vec![2, 3, 4, 1]
+        );
     }
 
     #[test]
