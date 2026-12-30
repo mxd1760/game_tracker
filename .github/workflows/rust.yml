@@ -11,16 +11,26 @@ env:
 
 jobs:
   build:
-
-    runs-on: ubuntu-latest
-
+    runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Build
       run: cargo build --verbose
   test:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Run tests
       run: cargo test --verbose
+  clippy:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v5
+    - name: clippy
+      run: cargo clippy -- -D warnings
+  format:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v5
+    - name: format
+      run: cargo fmt --check
