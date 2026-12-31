@@ -14,7 +14,7 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: windows-latest
     strategy:
-      fail-fast: false            # default true would cancel the others when one fails
+      fail-fast: false           
       matrix:
         include:
           - name: Format
@@ -24,14 +24,12 @@ jobs:
           - name: Test
             run: cargo test --verbose
     steps:
-      # ---- shared setup (your "before-each") ----
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.name }}   # give each matrix job its own cache
-      # ---- the part that differs ----
+          key: ${{ matrix.name }}  
       - name: ${{ matrix.name }}
         run: ${{ matrix.run }}
