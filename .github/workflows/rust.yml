@@ -10,27 +10,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  check:
+    name: ${{ matrix.name }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false            # default true would cancel the others when one fails
+      matrix:
+        include:
+          - name: Format
+            run: cargo fmt --check
+          - name: Clippy
+            run: cargo clippy --all-targets -- -D warnings
+          - name: Test
+            run: cargo test --verbose
     steps:
-    - uses: actions/checkout@v5
-    - name: Build
-      run: cargo build --verbose
-  test:
-    runs-on: windows-latest
-    steps:
-    - uses: actions/checkout@v5
-    - name: Run tests
-      run: cargo test --verbose
-  clippy:
-    runs-on: windows-latest
-    steps:
-    - uses: actions/checkout@v5
-    - name: clippy
-      run: cargo clippy -- -D warnings
-  format:
-    runs-on: windows-latest
-    steps:
-    - uses: actions/checkout@v5
-    - name: format
-      run: cargo fmt --check
+      # ---- shared setup (your "before-each") ----
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}   # give each matrix job its own cache
+      # ---- the part that differs ----
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}
